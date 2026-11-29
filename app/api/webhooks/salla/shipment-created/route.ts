@@ -11,6 +11,7 @@ import { log } from '@/app/lib/logger';
 import { printCommercialInvoiceIfInternational } from '@/app/lib/international-printing';
 import { extractSallaTrackingNumber, extractTrackingFromShipment } from '@/app/lib/salla-shipment';
 import { maybeNotifyReturnLabelCreated } from '@/app/lib/returns/return-label-notification';
+import { voidLateLabelOfCancelledRequest } from '@/app/lib/returns/return-label-void';
 import { enqueueCustomerJourneyEvent } from '@/app/lib/customer-journey-notifications';
 
 export const runtime = 'nodejs';
@@ -255,6 +256,17 @@ export async function POST(request: NextRequest) {
     //
     // Only the shipment-create events carry a freshly issued label; order.updated
     // payloads are re-deliveries of order state and must not trigger a re-send.
+    // A waybill for a request the customer already cancelled: void it.
+    // Only a real waybill number, not the reference/link fallbacks above.
+    const returnAwb = isReturnShipment ? extractTrackingFromShipment(shipmentInfo) || extractSallaTrackingNumber(data) : null;
+    if (returnAwb) {
+      await voidLateLabelOfCancelledRequest({
+        merchantId,
+        orderIds: [orderId, orderIdFromPayload, referenceId],
+        trackingNumber: String(returnAwb),
+      });
+    }
+
     if (!isOrderUpdatedEvent) {
       const returnLabelNotification = await maybeNotifyReturnLabelCreated({
         merchantId,

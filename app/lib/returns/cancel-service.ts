@@ -3,6 +3,7 @@ import { log } from '@/app/lib/logger';
 import { syncLocalReturnPickupTask } from '@/app/lib/returns/local-return-pickup';
 import { cancelAjexShipment } from '@/app/lib/ajex-api';
 import { isAjexReturnRequest } from '@/lib/returns/return-provider';
+import { voidReturnLabelForRequest } from '@/app/lib/returns/return-label-void';
 
 /**
  * Cancel a return / exchange request because the customer changed their mind.
@@ -106,8 +107,13 @@ export async function cancelReturnRequest(input: { id: string; actor: CancelActo
 
   await syncLocalReturnPickupTask(id).catch((error) => log.error('Pickup task sync after cancel failed', { id, error }));
 
-  // AJEX pickups were booked by us, so release the courier too. Best effort:
-  // the request is already cancelled either way.
+  // Release the courier too. Best effort: the request is already cancelled
+  // either way. AJEX pickups were booked by us; every other waybill was issued
+  // by Salla on our SMSA account. A waybill Salla issues after this point is
+  // voided by the shipment webhook (voidLateLabelOfCancelledRequest).
+  if (!isAjexReturnRequest(request.smsaResponse) && request.smsaTrackingNumber) {
+    await voidReturnLabelForRequest(id, request.smsaTrackingNumber, staff ? 'staff-cancel' : 'customer-cancel');
+  }
   if (isAjexReturnRequest(request.smsaResponse) && request.smsaTrackingNumber) {
     const cancelled = await cancelAjexShipment(request.smsaTrackingNumber).catch((error) => ({ success: false, error }));
     if (!cancelled.success) {

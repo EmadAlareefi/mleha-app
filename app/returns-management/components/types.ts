@@ -231,6 +231,7 @@ export const AUDIT_STEP_LABELS: Record<string, string> = {
   type_fix: 'تصحيح نوع القطع',
   reopen: 'إعادة للمراجعة',
   cancel: 'إلغاء الطلب',
+  return_label: 'بوليصة الإرجاع',
   error: 'خطأ',
 };
 
