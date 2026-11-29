@@ -81,7 +81,7 @@ test('return → exchange moves the money from refund to credit with the lower f
   assert.ok(plan.ok);
   if (!plan.ok) return;
   assert.equal(plan.before.type, 'return');
-  assert.equal(plan.before.refundAmount, 170); // 200 + 30 − 60
+  assert.equal(plan.before.refundAmount, 150); // 200 + 30 − 80
   assert.equal(plan.after.type, 'exchange');
   assert.equal(plan.after.refundAmount, 0);
   assert.equal(plan.after.creditAmount, 190); // 200 + 30 − 40
@@ -169,7 +169,7 @@ test('excluding a return piece from the refund lowers the refund only', () => {
   assert.ok(plan.ok);
   if (plan.ok) {
     assert.equal(plan.typeChanged, false);
-    assert.equal(plan.before.refundAmount, 270);
-    assert.equal(plan.after.refundAmount, 170);
+    assert.equal(plan.before.refundAmount, 250);
+    assert.equal(plan.after.refundAmount, 150);
   }
 });

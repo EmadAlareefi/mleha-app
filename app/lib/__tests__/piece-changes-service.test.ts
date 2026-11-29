@@ -140,7 +140,7 @@ test('a dry run previews the money and the coupon outcome without writing anythi
   assert.ok(result.ok && !result.executed);
   if (result.ok) {
     assert.equal(result.preview.before.credit, 190);
-    assert.equal(result.preview.after.refund, 170);
+    assert.equal(result.preview.after.refund, 150);
     assert.equal(result.preview.after.credit, 0);
     assert.equal(result.preview.coupon?.action, 'revoke');
     assert.deepEqual(result.preview.coupon?.check, { unused: true });
@@ -161,7 +161,7 @@ test('exchange → return with an unused coupon: confirmation required, then the
   assert.deepEqual(calls.deleted, [['m1', 'c1']]);
   assert.equal(state.items[0].type, 'return');
   assert.equal(state.request.type, 'return');
-  assert.equal(state.request.totalRefundAmount, 170);
+  assert.equal(state.request.totalRefundAmount, 150);
   assert.equal(state.request.couponAmount, null);
   assert.equal(state.request.couponCode, null);
   assert.equal(state.request.processingStatus, 'idle');

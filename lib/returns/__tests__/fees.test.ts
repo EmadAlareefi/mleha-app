@@ -15,11 +15,11 @@ import {
 } from '../fees';
 
 test('charges two flat shipment legs per request type', () => {
-  assert.equal(RETURN_SHIPMENT_LEG_FEE, 30);
+  assert.equal(RETURN_SHIPMENT_LEG_FEE, 40);
   assert.equal(EXCHANGE_SHIPMENT_LEG_FEE, 20);
-  assert.equal(getShipmentLegFee('return'), 30);
+  assert.equal(getShipmentLegFee('return'), 40);
   assert.equal(getShipmentLegFee('exchange'), 20);
-  assert.equal(getProcessingFee('return'), 60);
+  assert.equal(getProcessingFee('return'), 80);
   assert.equal(getProcessingFee('exchange'), 40);
 });
 
@@ -63,7 +63,7 @@ test('includes the tax-inclusive value of paid order options', () => {
   assert.equal(orderOptionsTotal, 15);
 
   const customerPaidTotal = 720 + orderOptionsTotal;
-  assert.equal(customerPaidTotal - orderOptionsTotal - getProcessingFee('return'), 660);
+  assert.equal(customerPaidTotal - orderOptionsTotal - getProcessingFee('return'), 640);
   assert.equal(customerPaidTotal - orderOptionsTotal - getProcessingFee('exchange'), 680);
 });
 
@@ -71,7 +71,7 @@ test('full refund example: items 410 + shipping 30 - fee', () => {
   const amounts = { shipping_cost: { amount: 26.09 } };
   const orderTotal = 410 + getOriginalShippingFee(amounts); // 440
   assert.equal(orderTotal, 440);
-  assert.equal(orderTotal - getProcessingFee('return'), 380);
+  assert.equal(orderTotal - getProcessingFee('return'), 360);
   assert.equal(orderTotal - getProcessingFee('exchange'), 400);
 });
 
@@ -116,6 +116,6 @@ test('converts SAR processing fees into the order currency', () => {
   assert.equal(exchangeQuote.currency, 'USD');
 
   const returnQuote = buildReturnFeeQuote('return', 'USD', 3.75, 'env');
-  assert.equal(returnQuote.processingFeeSar, 60);
-  assert.equal(returnQuote.processingFee, 16);
+  assert.equal(returnQuote.processingFeeSar, 80);
+  assert.equal(returnQuote.processingFee, 21.33);
 });

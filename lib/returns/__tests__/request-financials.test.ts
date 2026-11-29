@@ -15,8 +15,8 @@ test('changes a stale exchange fee to the return fee while preserving the gross 
   });
 
   assert.deepEqual(result, {
-    returnFee: 60,
-    totalRefundAmount: 439,
+    returnFee: 80,
+    totalRefundAmount: 419,
     feeExchangeRate: 1,
     feeExchangeRateSource: 'sar',
   });
@@ -45,8 +45,8 @@ test('falls back to item and shipping values for legacy records without stored t
     shippingAmount: '30',
   });
 
-  assert.equal(result.returnFee, 60);
-  assert.equal(result.totalRefundAmount, 170);
+  assert.equal(result.returnFee, 80);
+  assert.equal(result.totalRefundAmount, 150);
 });
 
 import { splitRequestFinancials } from '../request-financials';
@@ -116,13 +116,13 @@ test('pieces excluded from the refund are not paid back', () => {
 
 test('storedRequestAmounts: same split as creation, legacy meaning for exchange-only', async () => {
   const { storedRequestAmounts } = await import('../request-financials');
-  // Return 200 + exchange 200 + shipping 30: refund 200+30-60 = 170, credit 200.
+  // Return 200 + exchange 200 + shipping 30: refund 200+30-80 = 150, credit 200.
   const mixed = storedRequestAmounts({
     items: [{ type: 'return', price: 200 }, { type: 'exchange', price: 200 }],
     shippingAmount: 30,
     currency: 'SAR',
   });
-  assert.deepEqual(mixed, { type: 'mixed', returnFee: 60, totalRefundAmount: 170, couponAmount: 200, refundAmount: 170, creditAmount: 200 });
+  assert.deepEqual(mixed, { type: 'mixed', returnFee: 80, totalRefundAmount: 150, couponAmount: 200, refundAmount: 150, creditAmount: 200 });
 
   // Exchange-only: shipping goes to the credit, exchange fee 40; totalRefundAmount = credit.
   const exchange = storedRequestAmounts({ items: [{ type: 'exchange', price: 200 }], shippingAmount: 30, currency: 'SAR' });
@@ -134,7 +134,7 @@ test('storedRequestAmounts: same split as creation, legacy meaning for exchange-
     shippingAmount: 0,
     currency: 'SAR',
   });
-  assert.equal(excluded.refundAmount, 40);
+  assert.equal(excluded.refundAmount, 20);
   assert.equal(excluded.couponAmount, null);
 
   // A hand-set credit wins, and only where there is an exchange piece.
