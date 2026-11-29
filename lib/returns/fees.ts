@@ -24,10 +24,10 @@ export interface ReturnFeeQuote {
  * (items + original shipping incl. VAT) minus two equal legs: the original
  * outbound shipment and the return/exchange shipment.
  *
- * Returns charge 40 SAR per leg (80 total); exchanges only 20 SAR per leg
+ * Returns charge 30 SAR per leg (60 total); exchanges only 20 SAR per leg
  * (40 total) to encourage exchanges over returns.
  */
-export const RETURN_SHIPMENT_LEG_FEE = 40;
+export const RETURN_SHIPMENT_LEG_FEE = 30;
 export const EXCHANGE_SHIPMENT_LEG_FEE = 20;
 export const RETURN_FEE_BASE_CURRENCY = BASE_FEE_CURRENCY;
 
@@ -37,7 +37,7 @@ export function getShipmentLegFee(type: ReturnRequestType): number {
 
 /**
  * Total processing fee deducted from the order total: both shipment legs
- * (original outbound + return/exchange). 80 SAR for returns, 40 SAR for
+ * (original outbound + return/exchange). 60 SAR for returns, 40 SAR for
  * exchanges.
  */
 export function getProcessingFee(type: ReturnRequestType): number {

@@ -56,5 +56,5 @@ test('old data: an "exchange" request whose pieces say return is flagged and rec
   const money = summarizeRequestMoney(base({ type: 'exchange', totalRefundAmount: 190, items: [{ type: 'return', price: 200 }], shippingAmount: 30 }));
   assert.equal(money.typeMismatch, true);
   assert.equal(money.derivedType, 'return');
-  assert.equal(money.refund?.amount, 150);
+  assert.equal(money.refund?.amount, 170);
 });
