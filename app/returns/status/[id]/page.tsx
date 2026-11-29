@@ -7,6 +7,7 @@ import { typeLabel } from '@/app/lib/returns/status';
 import { deriveStage, type ReturnStage } from '@/lib/returns/workflow';
 import { getSallaOrder } from '@/app/lib/salla-api';
 import { itemImage, type OrderItem } from '@/components/returns/flow/model';
+import { StatusCancel } from '@/components/returns/flow/StatusCancel';
 import { AutoRefresh, CopyCode, formatMoney, HelpButton, ProdRow, STORE_URL, Timeline } from '@/components/returns/flow/ui';
 
 export const dynamic = 'force-dynamic';
@@ -90,6 +91,16 @@ export default async function ReturnStatusPage({
   const cancelled = request.status === 'cancelled';
   const completed = stage === 'completed';
   const refunded = request.refundStatus === 'refunded' && Number(request.refundedAmount) > 0;
+  // Same rule as the cancel service for customers: before the parcel moves,
+  // with no coupon, refund or replacement order.
+  const customerCancellable =
+    ['pending_review', 'approved'].includes(request.status) &&
+    stage === 'awaiting_pickup' &&
+    !request.receivedAt &&
+    !request.couponCode &&
+    request.refundStatus !== 'refunded' &&
+    request.processingStatus !== 'processing' &&
+    !(request.exchangeMode === 'order' && request.exchangeOrderId);
 
   const header = (title: string, lead: string, statusLabel: string) => (
     <>
@@ -319,6 +330,7 @@ export default async function ReturnStatusPage({
         تحديث حالة الطلب
       </a>
       <HelpButton orderNumber={request.orderNumber} />
+      {customerCancellable && t && <StatusCancel requestId={request.id} statusToken={t} type={request.type} />}
     </div>
   );
 }
