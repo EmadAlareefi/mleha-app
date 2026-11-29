@@ -32,10 +32,43 @@ export interface CreatedReturn {
 
 /* ---------------- 22: confirmation ---------------- */
 
-export function DoneStep({ request }: { request: CreatedReturn }) {
+export function DoneStep({
+  request,
+  onCancel,
+  onStartOver,
+}: {
+  request: CreatedReturn;
+  /** Cancels the request (the customer changed their mind); throws with a message on failure. */
+  onCancel?: () => Promise<void>;
+  onStartOver?: () => void;
+}) {
   const [trackingNumber, setTrackingNumber] = useState(request.smsaTrackingNumber);
   const [waiting, setWaiting] = useState(!request.smsaTrackingNumber);
   const [timedOut, setTimedOut] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  const [cancelled, setCancelled] = useState(false);
+
+  // Same rule as the server: before review ends and with no replacement order.
+  const cancellable = Boolean(onCancel) && ['pending_review', 'approved'].includes(request.status) && !request.exchangeOrder?.created;
+  const kind = request.type === 'exchange' ? 'الاستبدال' : request.type === 'return' ? 'الاسترجاع' : 'الاستبدال والاسترجاع';
+
+  const cancel = async () => {
+    if (!onCancel) return;
+    setCancelling(true);
+    setCancelError('');
+    try {
+      await onCancel();
+      setCancelled(true);
+      setWaiting(false);
+    } catch (err) {
+      setCancelError(err instanceof Error ? err.message : 'تعذر إلغاء الطلب');
+    } finally {
+      setCancelling(false);
+      setConfirmCancel(false);
+    }
+  };
 
   useEffect(() => {
     if (!waiting) return;
@@ -74,6 +107,36 @@ export function DoneStep({ request }: { request: CreatedReturn }) {
       clearInterval(interval);
     };
   }, [waiting, request.id]);
+
+  if (cancelled) {
+    return (
+      <div className="pad">
+        <h1>تم إلغاء طلبك</h1>
+        <p className="lead">أُلغي طلب {kind} ولن يتواصل معكِ مندوب الشحن. لا تحتاجين إلى إرسال القطعة.</p>
+        <div className="banner">
+          <div className="row">
+            <span>رقم الطلب الأصلي</span>
+            <span className="v">{request.orderNumber}</span>
+          </div>
+          <div className="row" style={{ margin: 0 }}>
+            <span>الحالة</span>
+            <span className="v" style={{ color: 'var(--brand)' }}>
+              ملغى
+            </span>
+          </div>
+        </div>
+        <p className="lead">يمكنك تقديم طلب جديد لنفس القطع متى شئتِ خلال مدة الاستبدال والاسترجاع.</p>
+        {onStartOver && (
+          <button type="button" className="btn" onClick={onStartOver}>
+            تقديم طلب جديد
+          </button>
+        )}
+        <a className={`btn ${onStartOver ? 'ghost' : ''}`} href={STORE_URL}>
+          العودة إلى المتجر
+        </a>
+      </div>
+    );
+  }
 
   const currency = request.currency;
   const refund = request.refundAmount ?? (request.type === 'return' ? request.totalRefundAmount : undefined);
@@ -197,6 +260,31 @@ export function DoneStep({ request }: { request: CreatedReturn }) {
       <a className={`btn ${request.statusUrl ? 'ghost' : ''}`} href={STORE_URL}>
         العودة إلى المتجر
       </a>
+      {cancellable && (
+        <div style={{ marginTop: 14 }}>
+          {cancelError && (
+            <div className="warn" role="alert">
+              {cancelError}
+            </div>
+          )}
+          {confirmCancel ? (
+            <>
+              <div className="warn">هل تريدين إلغاء طلب {kind}؟ لا يمكن التراجع عن الإلغاء، ويمكنك تقديم طلب جديد لاحقًا.</div>
+              <button type="button" className="btn" disabled={cancelling} onClick={cancel}>
+                {cancelling && <span className="spin" />}
+                تأكيد إلغاء الطلب
+              </button>
+              <button type="button" className="btn ghost" disabled={cancelling} onClick={() => setConfirmCancel(false)}>
+                تراجع
+              </button>
+            </>
+          ) : (
+            <button type="button" className="link" style={{ display: 'block', margin: '0 auto' }} onClick={() => setConfirmCancel(true)}>
+              غيّرتِ رأيكِ؟ إلغاء الطلب
+            </button>
+          )}
+        </div>
+      )}
       <div className="tiny" style={{ textAlign: 'center', marginTop: 14 }}>
         رقم المرجع عند التواصل معنا: <span style={{ direction: 'ltr', display: 'inline-block' }}>{request.id}</span>
       </div>

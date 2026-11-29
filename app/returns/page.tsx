@@ -564,6 +564,17 @@ export default function ReturnsPage() {
     setScreen('review', true);
   };
 
+  /* ---------- done (22): the customer changed their mind ---------- */
+  const cancelCreated = async (id: string) => {
+    const response = await fetch('/api/returns/cancel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ returnRequestId: id, merchantId: MERCHANT.merchantId, customerMobile: toLatinDigits(mobile).replace(/[^\d+]/g, '') }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'تعذر إلغاء الطلب');
+  };
+
   /* ---------- existing (28) ---------- */
   const cancelExisting = async (id: string) => {
     setCancellingId(id);
@@ -961,7 +972,7 @@ export default function ReturnsPage() {
   }
 
   if (screen === 'done' && created) {
-    return <DoneStep request={created} />;
+    return <DoneStep request={created} onCancel={() => cancelCreated(created.id)} onStartOver={backToSearch} />;
   }
 
   return (

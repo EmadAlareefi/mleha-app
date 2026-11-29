@@ -154,6 +154,30 @@ export function ActionBar({
           ? { label: 'إعادة للمراجعة', onClick: () => actions.open('reopen'), className: '' }
           : null;
 
+  // The customer changed their mind: only before the pieces reach the
+  // warehouse and before any coupon, refund or replacement order exists.
+  const cancellable =
+    ['pending_review', 'approved', 'shipped'].includes(request.status) &&
+    (stage === 'awaiting_pickup' || stage === 'in_transit') &&
+    !request.receivedAt &&
+    !request.couponCode &&
+    request.refundStatus !== 'refunded' &&
+    request.processingStatus !== 'processing' &&
+    !(request.exchangeMode === 'order' && request.exchangeOrderId);
+
+  const cancelRequest = () =>
+    actions.askConfirm({
+      title: `إلغاء طلب ${request.type === 'exchange' ? 'الاستبدال' : request.type === 'return' ? 'الاسترجاع' : 'الاستبدال والاسترجاع'}`,
+      message:
+        stage === 'in_transit'
+          ? 'الشحنة في الطريق إلينا. سيُلغى الطلب وتصبح القطع متاحة لطلب جديد، وستصل الشحنة دون معالجة. استخدميه فقط إذا غيّر العميل رأيه.'
+          : 'سيُلغى الطلب لأن العميل غيّر رأيه، ويُلغى موعد استلام المندوب إن وُجد، وتصبح القطع متاحة لطلب جديد. لا يمكن التراجع عن الإلغاء.',
+      danger: true,
+      confirmLabel: 'إلغاء الطلب',
+      action: () =>
+        actions.run('cancel', '/api/returns/cancel-request', { id: request.id, reason: 'العميل غيّر رأيه' }, () => 'تم إلغاء الطلب.'),
+    });
+
   const closeWithoutProcessing = () =>
     actions.askConfirm({
       title: 'إغلاق بدون معالجة',
@@ -219,6 +243,11 @@ export function ActionBar({
           {open && request.processingStatus !== 'processing' && (
             <>
               <DropdownMenuSeparator />
+              {cancellable && (
+                <DropdownMenuItem className="min-h-11 text-red-700 focus:text-red-700" onSelect={cancelRequest}>
+                  إلغاء الطلب (العميل غيّر رأيه)
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem className="min-h-11 text-red-700 focus:text-red-700" onSelect={closeWithoutProcessing}>
                 إغلاق بدون معالجة
               </DropdownMenuItem>

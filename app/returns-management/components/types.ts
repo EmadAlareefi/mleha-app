@@ -230,6 +230,7 @@ export const AUDIT_STEP_LABELS: Record<string, string> = {
   type_change: 'تغيير نوع القطع',
   type_fix: 'تصحيح نوع القطع',
   reopen: 'إعادة للمراجعة',
+  cancel: 'إلغاء الطلب',
   error: 'خطأ',
 };
 
