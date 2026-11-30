@@ -38,6 +38,8 @@ const PUBLIC_PATHS = [
   '/my-order',
   // International orders: the customer completes their shipping info through a signed link.
   '/shipping-info',
+  // Public order tracking by order number + mobile, waybill or mobile.
+  '/track',
   '/api/returns',
   '/api/orders/lookup',
   '/api/products/category',

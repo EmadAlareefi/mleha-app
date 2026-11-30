@@ -55,6 +55,7 @@ export const APP_PAGE_SEGMENTS: ReadonlySet<string> = new Set([
   'shipment-assignments',
   'shipping-info',
   'smsa-webhook',
+  'track',
   'user-recognition',
   'warehouse',
   'warehouse-location',
