@@ -317,10 +317,11 @@ export function TrackClient({ initialOrder, initialAwb }: { initialOrder: string
                 className="tk-input"
                 autoComplete="off"
                 autoCapitalize="characters"
-                placeholder="رقم الشحنة من رسالة شركة الشحن"
+                placeholder="مثال: AJA100012345678 أو LOCAL-20261130-12345"
                 value={awb}
                 onChange={(event) => setAwb(event.target.value)}
               />
+              <p className="tk-help">رقم شحنة سمسا أو إيجكس أو DHL، أو رقم شحنة مندوب مليحة.</p>
             </>
           ) : null}
 

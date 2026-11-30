@@ -93,6 +93,8 @@ export function stageFromLocalStatus(status: string | null | undefined): Trackin
     case 'picked_up':
       return 'shipped';
     case 'in_transit':
+    // A failed attempt is retried; the customer is still waiting for delivery.
+    case 'failed':
       return 'out_for_delivery';
     case 'delivered':
       return 'delivered';

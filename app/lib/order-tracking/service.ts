@@ -96,14 +96,13 @@ export function normalizeAwb(input: unknown): string | null {
 }
 
 /** Customer-facing carrier name and, where the carrier has no feed here, its own tracking page. */
-function describeCarrier(company: string | null, trackingNumber: string | null, showNumber: boolean) {
+function describeCarrier(company: string | null, trackingNumber: string | null, showNumber: boolean, isLocal: boolean) {
   const name = (company ?? '').trim();
-  if (!name && !trackingNumber) return null;
-  const isDhl = /dhl/i.test(name);
-  const isLocal = name.includes('مندوب');
+  if (!name && !trackingNumber && !isLocal) return null;
+  const isDhl = !isLocal && /dhl/i.test(name);
   return {
-    name: isLocal ? 'مندوب مليحة' : name || 'شركة الشحن',
-    trackingNumber: showNumber && !isLocal ? trackingNumber : null,
+    name: isLocal || name.includes('مندوب') ? 'مندوب مليحة' : name || 'شركة الشحن',
+    trackingNumber: showNumber ? trackingNumber : null,
     trackingUrl:
       showNumber && isDhl && trackingNumber
         ? `https://www.dhl.com/sa-ar/home/tracking/tracking-express.html?submit=1&tracking-id=${encodeURIComponent(trackingNumber)}`
@@ -123,22 +122,66 @@ function publicMovements(movements: CarrierMovement[]): PublicMovement[] {
     .reverse();
 }
 
+const LOCAL_SELECT = {
+  orderId: true,
+  trackingNumber: true,
+  status: true,
+  createdAt: true,
+  deliveredAt: true,
+  cancelledAt: true,
+  // Agent identity, delivery proof and failure notes are deliberately not selected.
+  assignment: { select: { status: true, assignedAt: true, pickedUpAt: true, deliveredAt: true, failedAt: true, cancelledAt: true } },
+} as const;
+
+type LocalRow = {
+  orderId: string;
+  trackingNumber: string;
+  status: string;
+  createdAt: Date;
+  deliveredAt: Date | null;
+  cancelledAt: Date | null;
+  assignment: {
+    status: string;
+    assignedAt: Date;
+    pickedUpAt: Date | null;
+    deliveredAt: Date | null;
+    failedAt: Date | null;
+    cancelledAt: Date | null;
+  } | null;
+};
+
+/** Own-agent delivery history, built from the shipment and assignment timestamps. Oldest first. */
+export function localMovements(local: LocalRow): Array<{ label: string; at: string | null }> {
+  const events: Array<{ label: string; at: Date | null }> = [{ label: 'تم تجهيز الشحنة للتوصيل', at: local.createdAt }];
+  const assignment = local.assignment;
+  if (assignment) {
+    events.push({ label: 'تم إسناد الشحنة إلى المندوب', at: assignment.assignedAt });
+    if (assignment.pickedUpAt) events.push({ label: 'استلم المندوب الشحنة', at: assignment.pickedUpAt });
+    if (assignment.status === 'in_transit') events.push({ label: 'المندوب في الطريق إليك', at: null });
+    if (assignment.failedAt) events.push({ label: 'تعذرت محاولة التسليم', at: assignment.failedAt });
+  }
+  const delivered = assignment?.deliveredAt ?? local.deliveredAt;
+  if (delivered || local.status === 'delivered' || assignment?.status === 'delivered') {
+    events.push({ label: 'تم التسليم', at: delivered });
+  }
+  const cancelled = local.cancelledAt ?? assignment?.cancelledAt ?? null;
+  if (cancelled || local.status === 'cancelled') events.push({ label: 'تم إلغاء شحنة التوصيل', at: cancelled });
+  return events.map((event) => ({ label: event.label, at: event.at?.toISOString() ?? null }));
+}
+
 async function buildTracked(orders: OrderRow[], reveal: { orderNumber: boolean; awb: boolean }): Promise<PublicTrackedOrder[]> {
   if (orders.length === 0) return [];
   const orderIds = orders.map((order) => order.orderId);
-  const orderNumbers = orders.map((order) => order.orderNumber ?? order.referenceId).filter((value): value is string => Boolean(value));
 
   const [sallaShipments, localShipments, pieces] = await Promise.all([
     prisma.sallaShipment.findMany({
       where: { merchantId: MERCHANT_ID, orderId: { in: orderIds } },
       select: { orderId: true, trackingNumber: true, awbNumber: true, courierName: true },
     }),
-    orderNumbers.length
-      ? prisma.localShipment.findMany({
-          where: { merchantId: MERCHANT_ID, orderNumber: { in: orderNumbers } },
-          select: { orderNumber: true, status: true, deliveredAt: true },
-        })
-      : Promise.resolve([]),
+    prisma.localShipment.findMany({
+      where: { merchantId: MERCHANT_ID, orderId: { in: orderIds } },
+      select: LOCAL_SELECT,
+    }) as Promise<LocalRow[]>,
     prisma.sallaOrderItem.groupBy({
       by: ['orderId'],
       where: { merchantId: MERCHANT_ID, orderId: { in: orderIds } },
@@ -146,31 +189,43 @@ async function buildTracked(orders: OrderRow[], reveal: { orderNumber: boolean; 
     }),
   ]);
 
-  const trackingFor = (order: OrderRow) => {
+  const carrierTrackingFor = (order: OrderRow) => {
     const shipment = sallaShipments.find((row) => row.orderId === order.orderId);
     // Local-delivery orders carry a placeholder («0») rather than a waybill.
     const candidates = [order.trackingNumber, shipment?.awbNumber, shipment?.trackingNumber];
     return candidates.map((value) => value?.trim() ?? '').find((value) => AWB_PATTERN.test(value)) || null;
   };
-  const trackingNumbers = orders.map(trackingFor).filter((value): value is string => Boolean(value));
+  const localFor = (order: OrderRow) => localShipments.find((row) => row.orderId === order.orderId) ?? null;
+  // A local shipment replaced by a carrier keeps the carrier waybill on the order.
+  const trackingNumbers = orders.map(carrierTrackingFor).filter((value): value is string => Boolean(value));
   const movements = await loadCarrierMovements(trackingNumbers).catch((error) => {
     log.warn('Tracking: carrier movements failed', { error: error instanceof Error ? error.message : error });
     return [] as CarrierMovement[];
   });
 
   return orders.map((order) => {
-    const trackingNumber = trackingFor(order);
+    const carrierTracking = carrierTrackingFor(order);
     const shipment = sallaShipments.find((row) => row.orderId === order.orderId);
-    const local = localShipments.find((row) => row.orderNumber === (order.orderNumber ?? order.referenceId));
-    const own = trackingNumber ? movements.filter((movement) => movement.trackingNumber === trackingNumber) : [];
+    const own = carrierTracking ? movements.filter((movement) => movement.trackingNumber === carrierTracking) : [];
     const latest = own.at(-1);
+    // Own-agent delivery, unless the order went out with a carrier after all.
+    const local = carrierTracking ? null : localFor(order);
+    const isLocal = Boolean(local);
+    const trackingNumber = carrierTracking ?? local?.trackingNumber ?? null;
+    const localMoves = local ? localMovements(local) : [];
+    const latestLocal = [...localMoves].reverse().find((move) => move.at);
 
     const stage = combineStages(stageFromSallaStatus(order.statusSlug), [
       stageFromCarrierLabel(latest?.label),
+      stageFromLocalStatus(local?.assignment?.status),
       stageFromLocalStatus(local?.status),
       // A label exists: at least ready for pickup.
       trackingNumber ? 'ready' : null,
     ]);
+    // Delivered on the order (e.g. after a failed attempt) but not on the agent's record.
+    if (local && stage === 'delivered' && localMoves.at(-1)?.label !== 'تم التسليم') {
+      localMoves.push({ label: 'تم التسليم', at: null });
+    }
     const sum = pieces.find((row) => row.orderId === order.orderId)?._sum.quantity ?? null;
 
     return {
@@ -181,9 +236,9 @@ async function buildTracked(orders: OrderRow[], reveal: { orderNumber: boolean; 
       stageLabel: STAGE_LABELS[stage],
       stageHint: STAGE_HINTS[stage],
       steps: buildSteps(stage),
-      carrier: describeCarrier(order.fulfillmentCompany || shipment?.courierName || null, trackingNumber, reveal.awb),
-      movements: publicMovements(own),
-      updatedAt: latest?.at ?? order.updatedAtRemote?.toISOString() ?? null,
+      carrier: describeCarrier(order.fulfillmentCompany || shipment?.courierName || null, trackingNumber, reveal.awb, isLocal),
+      movements: own.length > 0 ? publicMovements(own) : localMoves.map((move) => ({ ...move, city: null })).reverse(),
+      updatedAt: latest?.at ?? latestLocal?.at ?? order.updatedAtRemote?.toISOString() ?? null,
     };
   });
 }
@@ -221,6 +276,15 @@ async function byAwb(rawAwb: unknown): Promise<TrackResult> {
     if (shipment) {
       order = await prisma.sallaOrder.findUnique({
         where: { merchantId_orderId: { merchantId: MERCHANT_ID, orderId: shipment.orderId } },
+        select: ORDER_SELECT,
+      });
+    }
+  }
+  if (!order) {
+    const local = await prisma.localShipment.findUnique({ where: { trackingNumber: awb }, select: { merchantId: true, orderId: true } });
+    if (local?.merchantId === MERCHANT_ID) {
+      order = await prisma.sallaOrder.findUnique({
+        where: { merchantId_orderId: { merchantId: MERCHANT_ID, orderId: local.orderId } },
         select: ORDER_SELECT,
       });
     }

@@ -42,3 +42,8 @@ test('steps mark done / current / todo, and stay off for cancelled orders', () =
   assert.equal(buildSteps('ready')![1].label, 'تم تجهيز الطلب');
   assert.equal(buildSteps('cancelled'), null);
 });
+
+test('a failed local delivery attempt still reads as out for delivery', () => {
+  assert.equal(stageFromLocalStatus('failed'), 'out_for_delivery');
+  assert.equal(stageFromLocalStatus('assigned'), 'shipped');
+});
