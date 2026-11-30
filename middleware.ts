@@ -127,6 +127,9 @@ const SERVICE_PATHS = new Map<ServiceKey, RegExp[]>([
     'admin-order-prep',
     [
       /^\/admin\/order-prep(\/.*)?$/,
+      // The live dashboard's stuck-orders panel and order journey sheet;
+      // each route checks admin-order-prep itself (requireBoardUser).
+      /^\/api\/admin\/stuck-orders(\/.*)?$/,
       /^\/api\/promo-limit\/order-check$/,
     ],
   ],
