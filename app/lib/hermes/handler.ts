@@ -13,6 +13,7 @@ import {
 } from './credentials';
 import {
   errorResponse,
+  fileResponse,
   HERMES_DEFAULT_TIMEZONE,
   HermesError,
   successResponse,
@@ -48,6 +49,7 @@ export const LOOKUP_ACTIONS = [
   'customers.summary',
   'shipments.search',
   'shipments.get',
+  'orders.invoice_pdf',
 ] as const;
 
 /** Parameter names that would put a secret in a URL; always rejected. */
@@ -86,6 +88,8 @@ export interface HermesContext {
 
 export interface HandlerResult {
   data: unknown;
+  /** When set, the response is this file instead of the JSON envelope. */
+  file?: { body: Uint8Array; contentType: string; filename: string };
   meta?: Partial<HermesMeta>;
   audit: {
     outcome?: 'success' | 'not_found';
@@ -360,13 +364,14 @@ export function createHermesHandler(
         durationMs: Math.round(performance.now() - started),
       });
 
-      return successResponse(result.data, {
+      const meta = {
         request_id: requestId,
         generated_at: now.toISOString(),
         timezone: HERMES_DEFAULT_TIMEZONE,
         currency: null,
         ...result.meta,
-      });
+      };
+      return result.file ? fileResponse(result.file, meta) : successResponse(result.data, meta);
     } catch (error) {
       const failure = new HermesError(isTransientFailure(error) ? 'temporarily_unavailable' : 'internal_error');
       log.error('hermes.request_failed', {

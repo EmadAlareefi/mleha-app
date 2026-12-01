@@ -17,6 +17,7 @@ export type HermesErrorCode =
   | 'rate_limited'
   | 'https_required'
   | 'temporarily_unavailable'
+  | 'document_unavailable'
   | 'internal_error';
 
 const STATUS_BY_CODE: Record<HermesErrorCode, number> = {
@@ -27,6 +28,7 @@ const STATUS_BY_CODE: Record<HermesErrorCode, number> = {
   rate_limited: 429,
   https_required: 403,
   temporarily_unavailable: 503,
+  document_unavailable: 422,
   internal_error: 500,
 };
 
@@ -38,6 +40,7 @@ const MESSAGE_BY_CODE: Record<HermesErrorCode, string> = {
   rate_limited: 'Too many requests. Retry later.',
   https_required: 'HTTPS is required.',
   temporarily_unavailable: 'The service is temporarily unavailable. Retry later.',
+  document_unavailable: 'The document could not be generated for this order.',
   internal_error: 'An unexpected error occurred.',
 };
 
@@ -82,6 +85,24 @@ function secureHeaders(response: NextResponse, requestId: string): NextResponse 
 
 export function successResponse(data: unknown, meta: HermesMeta): NextResponse {
   return secureHeaders(NextResponse.json({ data, meta, error: null }, { status: 200 }), meta.request_id);
+}
+
+/** Binary document (e.g. an invoice PDF). Envelope metadata travels in headers. */
+export function fileResponse(
+  file: { body: Uint8Array; contentType: string; filename: string },
+  meta: HermesMeta
+): NextResponse {
+  const safeName = file.filename.replace(/[^A-Za-z0-9._-]/g, '_');
+  const response = new NextResponse(new Uint8Array(file.body), {
+    status: 200,
+    headers: {
+      'Content-Type': file.contentType,
+      'Content-Length': String(file.body.byteLength),
+      'Content-Disposition': `attachment; filename="${safeName}"`,
+      'X-Hermes-Generated-At': meta.generated_at,
+    },
+  });
+  return secureHeaders(response, meta.request_id);
 }
 
 export function errorResponse(error: HermesError, requestId: string, generatedAt = new Date()): NextResponse {

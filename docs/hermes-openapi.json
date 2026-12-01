@@ -318,6 +318,91 @@
         }
       }
     },
+    "/orders/{orderReference}/invoice": {
+      "get": {
+        "operationId": "getOrderInvoicePdf",
+        "summary": "Order invoice PDF",
+        "description": "The order's tax invoice (فاتورة ضريبية) as a PDF — byte-for-byte the document staff open from `/invoices/{orderReference}/pdf` (\"تصفح فاتورة الطلب\"). Read-only: nothing is printed, no customer is notified and no invoice record is created. The PDF holds the customer's full name, phone and address, so only send it to the authorised employee who asked.\n\nOn success the body is `application/pdf` (not the JSON envelope); `X-Request-Id` and `X-Hermes-Generated-At` headers carry the metadata. Errors use the JSON error envelope.\n\nRequired scope: `hermes:manager:pii`.",
+        "tags": [
+          "Support"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-scope": "hermes:manager:pii",
+        "x-data-classification": "pii:full",
+        "parameters": [
+          {
+            "name": "orderReference",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "description": "Customer-facing order number."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The invoice PDF.",
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment; filename=\"invoice-<invoice number>.pdf\"",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Hermes-Generated-At": {
+                "schema": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            },
+            "content": {
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/E400"
+          },
+          "401": {
+            "$ref": "#/components/responses/E401"
+          },
+          "403": {
+            "$ref": "#/components/responses/E403"
+          },
+          "404": {
+            "$ref": "#/components/responses/E404"
+          },
+          "422": {
+            "$ref": "#/components/responses/E422"
+          },
+          "429": {
+            "$ref": "#/components/responses/E429"
+          },
+          "500": {
+            "$ref": "#/components/responses/E500"
+          },
+          "503": {
+            "$ref": "#/components/responses/E503"
+          }
+        }
+      }
+    },
     "/customers/search": {
       "get": {
         "operationId": "findCustomer",
@@ -1780,6 +1865,7 @@
               "rate_limited",
               "https_required",
               "temporarily_unavailable",
+              "document_unavailable",
               "internal_error"
             ]
           },
@@ -4794,6 +4880,16 @@
       },
       "E404": {
         "description": "not_found. Counts toward the per-credential lookup miss budget.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        }
+      },
+      "E422": {
+        "description": "document_unavailable. The order exists but its document could not be generated; `details.reason` is `totals_do_not_reconcile` (invoice totals disagree with the order — ask staff to check it in the app) or `generation_failed` (retry once later).",
         "content": {
           "application/json": {
             "schema": {

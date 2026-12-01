@@ -36,7 +36,8 @@
     "403": "Tell the employee the request needs a manager; do not retry with other tools.",
     "404": "Say nothing was found; do not try other identifiers on the customer's behalf.",
     "429": "Wait Retry-After seconds.",
-    "503": "Temporary; retry once later."
+    "503": "Temporary; retry once later.",
+    "422": "Document could not be generated; tell the employee and do not retry more than once."
   },
   "tools": [
     {
@@ -155,6 +156,38 @@
       },
       "pii_classification": "customer_contact_masked; street address only with hermes:manager:pii",
       "display_rules": "May be shown to support staff and managers. Never read out discounts' internal codes as promises of future discounts."
+    },
+    {
+      "name": "get_order_invoice_pdf",
+      "operation_id": "getOrderInvoicePdf",
+      "endpoint": "GET /api/integrations/hermes/orders/{orderReference}/invoice",
+      "description": "Download the order's tax invoice as a PDF file (the same file as 'تصفح فاتورة الطلب' in the app), to send to the authorised employee who asked for it. Returns application/pdf, not JSON. Read-only: it does not print, notify the customer or create an invoice.",
+      "required_scope": "hermes:manager:pii",
+      "audience": [
+        "manager",
+        "salla_manager"
+      ],
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "orderReference"
+        ],
+        "properties": {
+          "orderReference": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Customer-facing order number."
+          }
+        }
+      },
+      "output_schema": {
+        "type": "string",
+        "format": "binary",
+        "contentMediaType": "application/pdf"
+      },
+      "pii_classification": "pii:full — the PDF shows the customer's full name, phone and address",
+      "display_rules": "Send the file only to the employee who requested it, in that private chat. Never forward it to the customer or a group. On 422 tell the employee the invoice can't be generated right now and to check the order in the app."
     },
     {
       "name": "find_customer",

@@ -1,18 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
-import {
-  getSallaOrder,
-  getSallaOrderByReference,
-  getSallaOrderInvoices,
-  type SallaOrder,
-} from '@/app/lib/salla-api';
-import { withOrderShipTo } from '@/app/lib/local-shipping/order-shipping-snapshot';
-import {
-  buildInvoiceData,
-  generateSallaInvoicePdf,
-  invoiceTotalMatchesOrder,
-  selectCustomerSalesInvoice,
-} from '@/app/lib/salla-invoice-pdf';
+import { getSallaOrder, getSallaOrderByReference, type SallaOrder } from '@/app/lib/salla-api';
+import { renderOrderInvoicePdf } from '@/app/lib/order-invoice-pdf';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -50,21 +39,16 @@ export async function GET(
       );
     }
 
-    // Pull the official tax invoice for this order (totals + invoice number).
-    const invoices = await getSallaOrderInvoices(MERCHANT_ID, order.id).catch(() => []);
-    const taxInvoice = selectCustomerSalesInvoice(invoices, order.id);
-
-    const data = buildInvoiceData(await withOrderShipTo(MERCHANT_ID, order), taxInvoice);
-    if (!invoiceTotalMatchesOrder(data, order)) {
+    const rendered = await renderOrderInvoicePdf(MERCHANT_ID, order);
+    if (!rendered.ok) {
       return NextResponse.json({ error: 'Invoice totals do not reconcile' }, { status: 409 });
     }
-    const pdf = await generateSallaInvoicePdf(data);
 
     const download = request.nextUrl.searchParams.get('download');
     const disposition = download ? 'attachment' : 'inline';
-    const filename = `invoice-${data.invoiceNumber || order.id}.pdf`;
+    const filename = rendered.filename;
 
-    return new NextResponse(new Uint8Array(pdf), {
+    return new NextResponse(new Uint8Array(rendered.pdf), {
       status: 200,
       headers: {
         'Content-Type': 'application/pdf',

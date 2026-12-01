@@ -85,7 +85,7 @@ async function ordersByEmail(store: HermesStore, merchantId: string, email: stri
 }
 
 /** Prefers the order whose customer-facing reference matches over an internal number match. */
-function pickByReference(rows: OrderSummaryRow[], reference: string): OrderSummaryRow | null {
+export function pickByReference(rows: OrderSummaryRow[], reference: string): OrderSummaryRow | null {
   return rows.find((row) => row.referenceId === reference) ?? rows.find((row) => row.orderNumber === reference) ?? null;
 }
 

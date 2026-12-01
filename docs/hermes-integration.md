@@ -279,6 +279,21 @@ Authorization: Bearer hrm_…
 `salla` or `order_status`. An order with no tracking information returns an
 empty `shipments` list.
 
+### Order invoice PDF (`hermes:manager:pii`)
+
+| Method & path | Purpose |
+|---|---|
+| `GET /orders/{orderReference}/invoice` | The order's tax invoice as `application/pdf` — the same file as `/invoices/{orderReference}/pdf` («تصفح فاتورة الطلب»). |
+
+Both routes render through `app/lib/order-invoice-pdf.ts`, so the files stay
+identical. The call is read-only: no PrintNode job, no customer notification
+and no invoice record. A successful response is the raw PDF (sent as an
+attachment, not the JSON envelope), with the request id in `X-Request-Id`.
+Errors use the normal JSON envelope. The PDF shows the customer's full name,
+phone and address. It is audited as `pii:full` under action
+`orders.invoice_pdf` and needs `hermes:manager:pii`. A support-only key gets
+`403`.
+
 ### Reports (`hermes:manager:reports`)
 
 | Path | Contents |
@@ -332,6 +347,7 @@ empty `shipments` list.
 | 403 | `forbidden` | The credential lacks `details.required_scope`. |
 | 403 | `https_required` | The request was plain HTTP in production. |
 | 404 | `not_found` | Lookup found nothing. Counts toward the miss budget. |
+| 422 | `document_unavailable` | The order exists but its PDF could not be generated. `details.reason` is `totals_do_not_reconcile` (invoice totals disagree with the order; staff should check it in the app) or `generation_failed` (Salla or rendering error; retry once later). |
 | 429 | `rate_limited` | Honour the `Retry-After` header. |
 | 503 | `temporarily_unavailable` | Database unreachable, configuration missing, or `HERMES_API_ENABLED` is not `true`. |
 | 500 | `internal_error` | Unexpected failure. The details are in the server logs under the same `request_id`. |
@@ -503,7 +519,7 @@ credential it needs:
 | Hermes surface | Credential scopes | Tools |
 |---|---|---|
 | Customer-support staff (WhatsApp, Telegram) | `hermes:support:read` | `find_order`, `get_order`, `find_customer`, `get_customer_summary`, `find_shipment`, `get_shipment` |
-| Managers (dashboard, manager Telegram) | `hermes:support:read`, `hermes:manager:reports`, `hermes:manager:pii` | all of the above plus `get_sales_report`, `get_order_operations_report`, `get_shipment_performance_report`, `get_customer_report`, `get_product_report`, `get_daily_trend_report` |
+| Managers (dashboard, manager Telegram) | `hermes:support:read`, `hermes:manager:reports`, `hermes:manager:pii` | all of the above plus `get_sales_report`, `get_order_operations_report`, `get_shipment_performance_report`, `get_customer_report`, `get_product_report`, `get_daily_trend_report`, `get_order_invoice_pdf` |
 
 Guidance for the assistant prompt:
 
