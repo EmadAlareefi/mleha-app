@@ -45,6 +45,7 @@ const STATUS: Record<string, string> = {
   pending: 'بانتظار العميلة',
   applying: 'قيد التحديث في سلة',
   failed: 'فشل التحديث في سلة',
+  awaiting_payment: 'بانتظار دفع فرق الشحن',
   applied: 'اكتمل وعاد للطلبات الجديدة',
   released: 'أُطلق بدون تعديل',
   cancelled: 'ملغي',
@@ -116,7 +117,7 @@ export default function ShippingInfoClient() {
 
   const { settings } = board;
   const needsStaff = board.open.filter(
-    (row) => row.status === 'failed' || Date.now() - Date.parse(row.createdAt) > STAFF_AFTER_MS || row.sendError,
+    (row) => row.status === 'failed' || row.status === 'awaiting_payment' || Date.now() - Date.parse(row.createdAt) > STAFF_AFTER_MS || row.sendError,
   );
   const waiting = board.open.filter((row) => !needsStaff.includes(row));
 

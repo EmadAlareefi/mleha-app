@@ -156,6 +156,19 @@ const toInt = (value: unknown): number | undefined => {
  * current address is rebuilt from the stored order and the customer's answers
  * are laid over it. Country/city/district are Salla ids, never free text.
  */
+/** Dial prefixes of the countries the store ships to most; anything else falls back to the destination. */
+const DIAL_PREFIX_ISO: Array<[string, string]> = [
+  ['966', 'SA'], ['971', 'AE'], ['965', 'KW'], ['968', 'OM'], ['974', 'QA'], ['973', 'BH'],
+  ['962', 'JO'], ['20', 'EG'], ['44', 'GB'], ['49', 'DE'], ['33', 'FR'], ['90', 'TR'], ['1', 'US'],
+];
+
+/** ISO country of an international phone number ("966501234567", "+971…", "00965…"), or ''. */
+export function phoneCountryIso(phone: string): string {
+  const digits = String(phone ?? '').replace(/\D/g, '').replace(/^00/, '');
+  if (digits.length < 8) return '';
+  return DIAL_PREFIX_ISO.find(([prefix]) => digits.startsWith(prefix))?.[1] ?? '';
+}
+
 export function buildOrderUpdatePayload(raw: unknown, submission: ShippingInfoSubmission): AnyRecord {
   const { address, shipment, receiver } = shipToSources(raw);
   const current = extractShippingInfo(raw);
@@ -188,14 +201,23 @@ export function buildOrderUpdatePayload(raw: unknown, submission: ShippingInfoSu
   for (const key of Object.keys(shipTo)) if (shipTo[key] === undefined) delete shipTo[key];
 
   const receiverBody: AnyRecord = { name };
-  const phone = cleanText(receiver.phone ?? shipment.phone, 30);
+  // Salla rejects a bare "9665…" here; it wants the international form with "+".
+  const rawPhone = cleanText(receiver.phone ?? shipment.phone, 30);
+  const phone = /^\d{8,}$/.test(rawPhone) && !rawPhone.startsWith('0') ? `+${rawPhone}` : rawPhone;
   if (phone) receiverBody.phone = phone;
   const email = cleanText(receiver.email ?? shipment.email, 120);
   if (email) receiverBody.email = email;
-  if (current.countryCode) receiverBody.country_code = current.countryCode;
+  // Salla's receiver.country_code is the phone's country, not the destination's
+  // (a Saudi mobile shipping to the UAE is "SA").
+  const phoneCountry = phoneCountryIso(phone) || current.countryCode;
+  if (phoneCountry) receiverBody.country_code = phoneCountry;
   receiverBody.notify = false;
 
-  return { ship_to: shipTo, receiver: receiverBody };
+  // A ship_to change without the order's courier is refused ("بيانات الشحن غير صحيحة").
+  const order = orderOf(raw);
+  const firstShipment = Array.isArray(order.shipments) ? asRecord(order.shipments[0]) ?? {} : {};
+  const courierId = toInt(firstShipment.courier_id ?? asRecord(order.shipping)?.company?.id);
+  return { ...(courierId ? { courier_id: courierId } : {}), ship_to: shipTo, receiver: receiverBody };
 }
 
 /** What the form is prefilled with. */
