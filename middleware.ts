@@ -100,6 +100,8 @@ const isPublicPath = (pathname: string) =>
   // sending a customer with a mistyped link to the staff login.
   isUnknownPagePath(pathname);
 
+const STAFF_ORDER_SELF_PATH = /^\/staff-orders\/?$/;
+
 const SERVICE_PATHS = new Map<ServiceKey, RegExp[]>([
   ['promo-monitor', [/^\/promo-monitor(\/.*)?$/]],
   [
@@ -270,6 +272,8 @@ const SERVICE_PATHS = new Map<ServiceKey, RegExp[]>([
   ],
   ['user-recognition', [/^\/user-recognition(\/.*)?$/]],
   ['my-recognition', [/^\/my-recognition(\/.*)?$/]],
+  ['staff-orders', [/^\/staff-orders\/?$/]],
+  ['staff-orders-manage', [/^\/staff-orders\/manage(\/.*)?$/, /^\/api\/staff-orders(\/.*)?$/]],
   ['warehouse-management', [/^\/warehouse-management(\/.*)?$/]],
   [
     'order-reports',
@@ -368,6 +372,15 @@ export default withAuth(
       const allowedServices = serviceKeys.filter((key): key is ServiceKey =>
         SERVICE_PATHS.has(key as ServiceKey)
       ) as ServiceKey[];
+
+      // Every employee may order dresses for themselves; the API routes check
+      // ownership and the manager permission per action.
+      if (
+        (STAFF_ORDER_SELF_PATH.test(path) || path.startsWith('/api/staff-orders')) &&
+        token.userType !== 'manufacturer'
+      ) {
+        return NextResponse.next();
+      }
 
       if (
         path === '/' ||

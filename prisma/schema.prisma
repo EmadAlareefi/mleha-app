@@ -1350,6 +1350,8 @@ model OrderUser {
   affiliateCampaignRequests AffiliateCampaignRequest[]       @relation("AffiliateCampaignRequestAffiliate")
   sallaProductSuppliers     SallaProductSupplier[]
   tailor                    Tailor?
+  staffOrders               StaffOrder[]
+  staffBalanceTransactions  StaffBalanceTransaction[]
 
   @@index([username])
   @@index([isActive])
@@ -2595,4 +2597,88 @@ model ShippingInfoRequest {
 
   @@unique([merchantId, orderId])
   @@index([status, createdAt])
+}
+
+// Staff ordering dresses for themselves. A manager approves with a custom cost:
+// stock is decremented in Salla and the cost is charged to the staff balance
+// (StaffBalanceTransaction), later settled by a salary deduction entry.
+enum StaffOrderStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model StaffOrder {
+  id     String           @id @default(cuid())
+  userId String
+  user   OrderUser        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status StaffOrderStatus @default(PENDING)
+  note   String?          @db.Text
+
+  totalCost       Decimal?  @db.Decimal(12, 2)
+  decidedById     String?
+  decidedByName   String?
+  decidedAt       DateTime?
+  rejectionReason String?   @db.Text
+
+  // pending | success | partial | failed
+  stockSyncStatus String?
+  stockSyncedAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  items StaffOrderItem[]
+
+  @@index([status, createdAt])
+  @@index([userId])
+}
+
+model StaffOrderItem {
+  id          String     @id @default(cuid())
+  orderId     String
+  order       StaffOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId   Int
+  variantId   String?
+  sku         String?
+  productName String
+  variantName String?
+  imageUrl    String?    @db.Text
+  quantity    Int
+  sallaPrice  Decimal?   @db.Decimal(12, 2) // unit price in Salla when ordered
+  cost        Decimal?   @db.Decimal(12, 2) // line total set by the manager
+
+  // pending | success | failed
+  stockStatus   String?
+  stockError    String?   @db.Text
+  stockSyncedAt DateTime?
+
+  @@index([orderId])
+}
+
+enum StaffBalanceTransactionType {
+  ORDER_CHARGE
+  SALARY_DEDUCTION
+  ADJUSTMENT
+}
+
+model StaffBalanceTransaction {
+  id     String                      @id @default(cuid())
+  userId String
+  user   OrderUser                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type   StaffBalanceTransactionType
+  // Signed: an order charge is negative, a salary deduction is positive.
+  amount Decimal                     @db.Decimal(12, 2)
+
+  referenceType String?
+  referenceId   String?
+  notes         String? @db.Text
+
+  createdAt     DateTime @default(now())
+  createdById   String?
+  createdByName String?
+
+  @@unique([referenceType, referenceId])
+  @@index([userId, createdAt])
 }

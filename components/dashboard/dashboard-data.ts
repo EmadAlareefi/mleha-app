@@ -135,6 +135,8 @@ const serviceCategoryMap: Partial<Record<ServiceKey, DashboardCategoryId>> = {
   'invoices-and-refund-invoices': 'finance',
   settlements: 'finance',
   expenses: 'finance',
+  'staff-orders-manage': 'finance',
+  'staff-orders': 'tools',
   'fabric-management': 'warehouse',
   'fabric-tailor-hub': 'warehouse',
   'salla-products': 'store',
@@ -290,6 +292,11 @@ export function getVisibleDashboardServices({
     // The fabric hub link isn't itself an assignable service key — its
     // visibility derives from access to the fabric-management page.
     // Manufacturer (tailor) accounts reach their scoped view through it too.
+    // Every employee may order dresses for themselves.
+    if (service.key === 'staff-orders') {
+      return userType !== 'manufacturer';
+    }
+
     if (service.key === 'fabric-tailor-hub') {
       return (
         serviceKeys.includes('fabric-management') ||

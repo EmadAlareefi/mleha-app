@@ -393,6 +393,28 @@ const serviceDefinitionsData = [
     grantsRoles: [],
   },
   {
+    key: 'staff-orders',
+    title: 'طلب فساتين للموظفين',
+    description: 'اطلب فساتين لك وتابع حالة طلباتك ورصيدك',
+    icon: '👗',
+    href: '/staff-orders',
+    color: 'from-pink-500 to-rose-600',
+    // Open to every employee account (see middleware); not assigned per user.
+    defaultRoles: [],
+    grantsRoles: [],
+    assignable: false,
+  },
+  {
+    key: 'staff-orders-manage',
+    title: 'إدارة طلبات الموظفين',
+    description: 'اعتماد طلبات فساتين الموظفين بتكلفة مخصصة وتسجيل الخصم من الراتب',
+    icon: '🧾',
+    href: '/staff-orders/manage',
+    color: 'from-rose-600 to-fuchsia-700',
+    defaultRoles: ['admin', 'accountant'],
+    grantsRoles: [],
+  },
+  {
     key: 'warehouse-management',
     title: 'إدارة المستودعات',
     description: 'إضافة المستودعات وتحديث بياناتها',
