@@ -2,9 +2,10 @@
 
 import Image from 'next/image';
 import { useState } from 'react';
-import { AlertOctagon, Check, Gift, Globe, MapPin, RotateCcw, Tag, X, Zap } from 'lucide-react';
+import { AlertOctagon, Check, Gift, Globe, MapPin, RotateCcw, X, Zap } from 'lucide-react';
 import type { PrepAssignmentView, PrepItem } from '@/app/lib/order-prep/types';
 import { LastStopBanner } from '@/components/LastStopBanner';
+import { OrderTagsNote } from '@/components/OrderTagsNote';
 import { cn } from '@/lib/utils';
 import type { ItemProgress } from './prep-store';
 
@@ -127,12 +128,10 @@ function Flags({ view }: { view: PrepAssignmentView }) {
       className: 'bg-indigo-600 text-white',
     });
   }
-  order.tags.forEach((tag, index) =>
-    chips.push({ key: `tag-${index}`, icon: <Tag className="h-4 w-4" />, label: tag, className: 'bg-blue-600 text-white' }),
-  );
-  if (chips.length === 0 && !order.gift?.message && !order.shippingCompany) return null;
+  if (chips.length === 0 && order.tags.length === 0 && !order.gift?.message && !order.shippingCompany) return null;
   return (
     <div className="space-y-2">
+      <OrderTagsNote tags={order.tags} />
       {chips.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {chips.map((chip) => (

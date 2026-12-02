@@ -5,6 +5,7 @@ import { AlertOctagon, Gift, Globe, Loader2, Package, Truck, Zap } from 'lucide-
 import type { StationView } from '@/app/lib/shipping/types';
 import { cn } from '@/lib/utils';
 import { LastStopBanner } from '@/components/LastStopBanner';
+import { OrderTagsNote } from '@/components/OrderTagsNote';
 
 const WAITING_STATES = new Set(['queued', 'creating', 'awaiting_label']);
 
@@ -70,6 +71,8 @@ export function StationCard({ view }: { view: StationView }) {
       </div>
 
       {view.lastStop && !(view.state === 'blocked' && view.lastStop.source === 'shipping') && <LastStopBanner stop={view.lastStop} />}
+
+      <OrderTagsNote tags={order.tags} />
 
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
