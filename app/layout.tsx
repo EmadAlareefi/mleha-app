@@ -5,6 +5,7 @@ import SessionProvider from "@/components/SessionProvider";
 import SessionWatcher from "@/components/SessionWatcher";
 import DirectionProvider from "@/components/DirectionProvider";
 import PwaProvider from "@/components/PwaProvider";
+import NavBadgeSeenTracker from "@/components/NavBadgeSeenTracker";
 import { ToastProvider } from "@/components/ui/use-toast";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -59,6 +60,7 @@ export default function RootLayout({
             <TooltipProvider>
               <SessionProvider>
                 <SessionWatcher />
+                <NavBadgeSeenTracker />
                 {children}
                 <PwaProvider />
               </SessionProvider>

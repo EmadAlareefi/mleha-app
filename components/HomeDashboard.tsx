@@ -8,11 +8,14 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { serviceDefinitions } from '@/app/lib/service-definitions';
 import type { ServiceKey } from '@/app/lib/service-definitions';
+import { useNavBadges } from '@/components/hooks/useNavBadges';
+import { CountPill } from '@/components/NavNotificationsBell';
 
 type Role = 'admin' | 'orders' | 'store_manager' | 'warehouse' | 'accountant' | 'delivery_agent';
 
 export default function HomeDashboard() {
   const { data: session, status } = useSession();
+  const { byKey: badgeByKey, markSeen } = useNavBadges();
 
   // Don't default to admin - wait for proper session data
   const userRole: Role | undefined = (session?.user as any)?.role;
@@ -171,8 +174,16 @@ export default function HomeDashboard() {
                 لا توجد خدمات متاحة لهذا الحساب.
               </Card>
             )}
-            {visibleServices.map((service) => (
-              <Link key={service.href} href={service.href} className="h-full" prefetch={false}>
+            {visibleServices.map((service) => {
+              const navBadge = badgeByKey.get(service.key);
+              return (
+              <Link
+                key={service.key}
+                href={service.href}
+                className="h-full"
+                prefetch={false}
+                onClick={() => navBadge?.kind === 'news' && markSeen([service.key])}
+              >
                 <Card className="group relative flex h-full flex-col justify-between rounded-3xl border border-slate-100/70 bg-white/95 p-6 shadow-[0_20px_40px_rgba(15,23,42,0.08)] transition-all duration-300 hover:-translate-y-1 hover:border-indigo-200 hover:shadow-[0_30px_60px_rgba(79,70,229,0.25)]">
                   <div>
                     <div
@@ -180,6 +191,22 @@ export default function HomeDashboard() {
                     >
                       {service.icon}
                     </div>
+                    {navBadge && (
+                      <div className="absolute top-5 end-5 flex items-center gap-2" title={navBadge.label}>
+                        {navBadge.kind === 'work' ? (
+                          <>
+                            <span className="hidden text-xs font-medium text-slate-500 sm:inline">
+                              {navBadge.label}
+                            </span>
+                            <CountPill value={navBadge.display} tone={navBadge.tone} className="text-xs leading-6 min-w-6" />
+                          </>
+                        ) : (
+                          <span className="rounded-full bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white shadow">
+                            جديد
+                          </span>
+                        )}
+                      </div>
+                    )}
                     <div className="mb-3 flex items-center gap-2">
                       <h3 className="text-xl font-semibold text-slate-900">{service.title}</h3>
                       {service.badge && (
@@ -196,7 +223,8 @@ export default function HomeDashboard() {
                   </div>
                 </Card>
               </Link>
-            ))}
+              );
+            })}
 
             {/* Affiliate Stats Card */}
             {(session?.user as any)?.affiliateName && (

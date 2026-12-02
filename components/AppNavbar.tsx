@@ -23,6 +23,8 @@ import {
 import { serviceDefinitions } from '@/app/lib/service-definitions';
 import type { ServiceKey } from '@/app/lib/service-definitions';
 import { usePwaInstallPrompt } from '@/components/hooks/usePwaInstallPrompt';
+import NavNotificationsBell from '@/components/NavNotificationsBell';
+import { useNavBadges } from '@/components/hooks/useNavBadges';
 
 interface AppNavbarProps {
   title?: string;
@@ -33,6 +35,7 @@ interface AppNavbarProps {
 export default function AppNavbar({ title, subtitle, collapseOnMobile = true }: AppNavbarProps) {
   const { data: session } = useSession();
   const { showInstallButton, requestInstall } = usePwaInstallPrompt();
+  const { total: badgeTotal } = useNavBadges();
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(!collapseOnMobile);
   const sectionId = useId();
   const userName = session?.user?.name || 'المستخدم';
@@ -188,6 +191,7 @@ export default function AppNavbar({ title, subtitle, collapseOnMobile = true }: 
                   <p className="text-xs text-slate-500">{subheading}</p>
                 </div>
               </div>
+              {session?.user && badgeTotal > 0 && !isMobileNavOpen && <NavNotificationsBell />}
               <Button
                 type="button"
                 variant="ghost"
@@ -238,6 +242,7 @@ export default function AppNavbar({ title, subtitle, collapseOnMobile = true }: 
                   <span className="hidden sm:inline">تثبيت التطبيق</span>
                 </Button>
               )}
+              {session?.user && <NavNotificationsBell />}
               {navLinks.map((link) => {
                 const Icon = link.icon;
                 return (

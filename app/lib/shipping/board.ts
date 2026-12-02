@@ -175,7 +175,7 @@ export async function getShippingBoard(): Promise<ShippingBoardData> {
  * "in progress" in Salla, plus fresh waybills not yet printed, whose label
  * hasn't been printed (new station or old page).
  */
-async function getCompanyBacklog(startOfDay: Date): Promise<CompanyBacklogRow[]> {
+export async function getCompanyBacklog(startOfDay: Date): Promise<CompanyBacklogRow[]> {
   const [rows, printedRows] = await Promise.all([
     prisma.$queryRaw<
       Array<{

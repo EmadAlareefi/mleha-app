@@ -384,6 +384,7 @@ export default withAuth(
 
       if (
         path === '/' ||
+        path === '/api/nav-badges' ||
         path.startsWith('/affiliate-stats') ||
         path.startsWith('/api/affiliate-stats') ||
         path.startsWith('/salla/notify') ||
