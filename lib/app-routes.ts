@@ -24,6 +24,7 @@ export const APP_PAGE_SEGMENTS: ReadonlySet<string> = new Set([
   'expenses',
   'fabric-hub',
   'fabric-management',
+  'international-orders',
   'invoice-refunds',
   'invoices',
   'invoices-and-refund-invoices',

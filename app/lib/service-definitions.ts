@@ -65,6 +65,17 @@ const serviceDefinitionsData = [
     assignable: true,
   },
   {
+    key: 'international-orders',
+    title: 'مراجعة الطلبات الدولية',
+    description: 'مراجعة اختيارية لبيانات شحن الطلبات الدولية وإيقاف الطلب إذا كانت البيانات خاطئة',
+    icon: '🌍',
+    href: '/international-orders',
+    color: 'from-sky-500 to-indigo-600',
+    defaultRoles: ['admin'],
+    grantsRoles: [],
+    assignable: true,
+  },
+  {
     key: 'shipping-board',
     title: 'مركز قيادة الشحن',
     description: 'شاشة كاملة مباشرة: المتبقي للشحن لكل شركة، الأعطال، الشاحنون، والإنتاجية بالساعة',

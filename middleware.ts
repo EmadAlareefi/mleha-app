@@ -133,6 +133,7 @@ const SERVICE_PATHS = new Map<ServiceKey, RegExp[]>([
       /^\/api\/promo-limit\/order-check$/,
     ],
   ],
+  ['international-orders', [/^\/international-orders(\/.*)?$/, /^\/api\/international-orders(\/.*)?$/]],
   // The live dashboard serves shipping-board users a shipping-only view.
   ['shipping-board', [/^\/admin\/order-prep\/live$/]],
   ['warehouse', [/^\/warehouse(\/.*)?$/, /^\/api\/shipments(\/.*)?$/]],
