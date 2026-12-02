@@ -154,6 +154,10 @@ export interface ProcessPreview {
   restock: Array<{ itemId: string; productName: string; variantName?: string | null; quantity: number; action: 'restock' | 'skip' | 'done' | 'unknown'; reason?: string }>;
   coupon: { amount: number; existingCode?: string | null } | null;
   exchangeOrder: { orderNumber: string | null; paymentStatus: string; amountDue: number; held: boolean; leftover: number } | null;
+  /** Lines cut from the Salla order (partial returns). */
+  orderChanges?: Array<{ productName: string; variantName?: string | null; from: number; to: number }>;
+  /** Every piece is back: the order becomes «مسترجع» and keeps its lines. */
+  fullReturn?: boolean;
   warnings: string[];
 }
 
@@ -227,6 +231,7 @@ export const AUDIT_STEP_LABELS: Record<string, string> = {
   refund: 'الاسترجاع المالي',
   coupon: 'كوبون الاستبدال',
   exchange_order: 'الطلب البديل',
+  salla_items: 'تعديل منتجات الطلب في سلة',
   salla_status: 'حالة الطلب في سلة',
   salla_history: 'سجل الطلب في سلة',
   complete: 'إغلاق الطلب',

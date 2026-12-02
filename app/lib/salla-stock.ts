@@ -12,13 +12,37 @@ export type IncrementSallaStockResult =
   | { ok: true; merchantId: string }
   | { ok: false; error: string };
 
+type StockOptions = { merchantId?: string | null; branch?: string };
+
 // Bumps a Salla product/variant's live stock quantity. Shared by the warehouse
 // bulk-quantity tool and delivery-note acceptance (dress production -> sellable stock).
-export async function incrementSallaStock(
+export function incrementSallaStock(
   identiferType: 'product_id' | 'variant_id',
   identifer: string | number,
   quantity: number,
-  options?: { merchantId?: string | null; branch?: string }
+  options?: StockOptions
+): Promise<IncrementSallaStockResult> {
+  return changeSallaStock('increment', identiferType, identifer, quantity, options);
+}
+
+// Takes stock back out, e.g. a damaged returned piece that Salla put back in
+// stock when it was removed from its order. `mode: 'decrement'` verified on the
+// live store 2026-12-02.
+export function decrementSallaStock(
+  identiferType: 'product_id' | 'variant_id',
+  identifer: string | number,
+  quantity: number,
+  options?: StockOptions
+): Promise<IncrementSallaStockResult> {
+  return changeSallaStock('decrement', identiferType, identifer, quantity, options);
+}
+
+async function changeSallaStock(
+  mode: 'increment' | 'decrement',
+  identiferType: 'product_id' | 'variant_id',
+  identifer: string | number,
+  quantity: number,
+  options?: StockOptions
 ): Promise<IncrementSallaStockResult> {
   if (!identifer || !Number.isFinite(quantity) || quantity <= 0) {
     return { ok: false, error: 'بيانات غير صالحة لتحديث كمية سلة' };
@@ -33,7 +57,7 @@ export async function incrementSallaStock(
     identifer_type: identiferType,
     identifer: typeof identifer === 'number' ? identifer.toString() : identifer,
     quantity,
-    mode: 'increment',
+    mode,
   };
   if (options?.branch) {
     payload.branch = options.branch;

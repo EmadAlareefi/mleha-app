@@ -176,6 +176,32 @@ export function ProcessDialog({ request, onClose, onDone }: ProcessDialogProps) 
               </section>
             )}
 
+            {(Boolean(preview.orderChanges?.length) || preview.fullReturn) && (
+              <section className="rounded-lg border p-3">
+                <p className="mb-2 font-medium">طلب سلة</p>
+                {preview.fullReturn ? (
+                  <p className="text-sm text-gray-600">أُرجعت كل قطع الطلب: تتغير حالته إلى «مسترجع».</p>
+                ) : (
+                  <>
+                    <ul className="space-y-1 text-sm">
+                      {preview.orderChanges!.map((change, index) => (
+                        <li key={index} className="flex items-center justify-between gap-2">
+                          <span className="truncate">
+                            {change.productName}
+                            {change.variantName ? ` · ${change.variantName}` : ''}
+                          </span>
+                          <span className="shrink-0 text-xs text-gray-600">
+                            {change.to > 0 ? `الكمية ${change.from} ← ${change.to}` : 'يُحذف من الطلب'}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-1 text-xs text-gray-500">إرجاع جزئي: تبقى حالة الطلب كما هي.</p>
+                  </>
+                )}
+              </section>
+            )}
+
             {/* Restock */}
             <section className="rounded-lg border p-3">
               <p className="mb-2 font-medium">المخزون</p>

@@ -88,7 +88,7 @@ const paidTx = { id: 77, total: { amount: 430, currency: 'SAR' }, status: { slug
 let currentState: { request: Row } | null = null;
 
 function fakeDeps(overrides: Partial<ProcessDependencies> = {}) {
-  const calls = { tabby: [] as any[], notify: [] as any[], restock: [] as any[], refund: [] as any[], coupon: [] as any[], status: [] as any[], history: [] as any[], release: [] as any[], leftover: [] as any[] };
+  const calls = { tabby: [] as any[], notify: [] as any[], restock: [] as any[], refund: [] as any[], coupon: [] as any[], status: [] as any[], history: [] as any[], release: [] as any[], leftover: [] as any[], lines: [] as any[], decrement: [] as any[] };
   const deps: ProcessDependencies = {
     getOrder: async () => null,
     listTransactions: async () => [paidTx],
@@ -137,6 +137,15 @@ function fakeDeps(overrides: Partial<ProcessDependencies> = {}) {
       calls.leftover.push(id);
       if (currentState) currentState.request.leftoverCouponCode = 'EXCHANGELEFT';
       return { code: 'EXCHANGELEFT', amount: Number(currentState?.request.leftoverCouponAmount) || 0 };
+    },
+    siblingPieces: async () => [],
+    productOptions: async () => [{ id: 'opt-size', values: [{ id: 'val-m' }, { id: 'val-l' }] }],
+    writeOrderLine: async (...args) => {
+      calls.lines.push(args);
+    },
+    decrementStock: async (_merchantId, item) => {
+      calls.decrement.push(item);
+      return { ok: true };
     },
     ...overrides,
   };
@@ -544,4 +553,208 @@ test('tabbyRefundOption: only CLOSED payments, up to captured minus refunded', (
   assert.ok(option.ok);
   assert.equal(option.ok && option.refundable, 329.5);
   assert.equal(tabbyRefundOption(tabbyPayment({ refunds: [{ amount: '430.00' }] }) as any).ok, false);
+});
+
+// ---------------------------------------------------------------------------
+// Partial returns: returned pieces come off the Salla order.
+// ---------------------------------------------------------------------------
+
+/** A live Salla order with the given lines (id, quantity, size value id). */
+function liveOrder(lines: Array<{ id: string; quantity: number; value?: string; productId?: string }>) {
+  return {
+    id: 'o1',
+    amounts: { shipping_cost: { amount: 30 }, total: { amount: 430 } },
+    items: lines.map((line) => ({
+      id: line.id,
+      product_id: line.productId ?? 'p1',
+      name: 'Dress',
+      quantity: line.quantity,
+      amounts: { total: { amount: 200 * line.quantity } },
+      options: [{ id: 'line-opt', value: { id: line.value ?? 'val-m' } }],
+    })),
+  };
+}
+
+const returnPiece = (overrides: Row = {}) => ({
+  id: 'i1',
+  type: 'return',
+  price: 200,
+  quantity: 1,
+  productId: 'p1',
+  variantId: 'v1',
+  productName: 'Dress',
+  variantName: 'M',
+  conditionStatus: 'good',
+  refundIncluded: true,
+  restockStatus: 'none',
+  orderItemId: 'line-a',
+  unitIndex: 0,
+  ...overrides,
+});
+
+test('partial return of a 2-piece line: Salla lowers it to 1 and restocks; status unchanged', async () => {
+  const { db, state } = createDb({ ...baseRequest, type: 'return' }, [returnPiece()]);
+  setProcessReturnDb(db);
+  const { deps, calls } = fakeDeps({ getOrder: async () => liveOrder([{ id: 'line-a', quantity: 2 }]) });
+
+  const result = await processReturnRequest('r1', { actor: 'staff' }, deps);
+
+  assert.equal(result.completed, true);
+  // The product's option id, not the line's own option id.
+  assert.deepEqual(calls.lines, [['m1', { orderItemId: 'line-a', quantity: 1, options: [{ id: 'opt-size', value: 'val-m' }] }]]);
+  assert.equal(calls.restock.length, 0, 'Salla restocked it; the app must not add it again');
+  assert.equal(state.items[0].restockStatus, 'done');
+  assert.equal(calls.status.length, 0);
+  assert.ok(state.request.processingAudit.some((e: any) => e.step === 'salla_status' && e.result === 'skipped'));
+  assert.equal(calls.refund.length, 1);
+  assert.match(calls.history[0][2], /حُذفت من الطلب/);
+});
+
+test('a whole line returned on a multi-line order is deleted; a damaged piece is taken back out of stock', async () => {
+  const { db, state } = createDb({ ...baseRequest, type: 'return' }, [returnPiece({ conditionStatus: 'damaged', refundIncluded: false })]);
+  setProcessReturnDb(db);
+  const { deps, calls } = fakeDeps({
+    getOrder: async () => liveOrder([{ id: 'line-a', quantity: 1 }, { id: 'line-b', quantity: 1, productId: 'p2' }]),
+  });
+
+  const result = await processReturnRequest('r1', { actor: 'staff' }, deps);
+
+  assert.equal(result.completed, true);
+  assert.deepEqual(calls.lines, [['m1', { orderItemId: 'line-a', quantity: 0, options: [] }]]);
+  assert.deepEqual(calls.decrement, [{ productId: 'p1', variantId: 'v1', quantity: 1 }]);
+  assert.equal(calls.restock.length, 0);
+  assert.equal(state.items[0].restockStatus, 'skipped');
+  assert.equal(calls.status.length, 0);
+});
+
+test('a failed decrement of a damaged piece stops for staff', async () => {
+  const { db, state } = createDb({ ...baseRequest, type: 'return' }, [returnPiece({ conditionStatus: 'damaged', refundIncluded: false })]);
+  setProcessReturnDb(db);
+  const { deps } = fakeDeps({
+    getOrder: async () => liveOrder([{ id: 'line-a', quantity: 1 }, { id: 'line-b', quantity: 1 }]),
+    decrementStock: async () => ({ ok: false, error: 'boom' }),
+  });
+
+  const result = await processReturnRequest('r1', { actor: 'staff' }, deps);
+
+  assert.equal(result.completed, false);
+  assert.equal(state.request.processingStatus, 'needs_attention');
+  assert.match(result.blockers.join('\n'), /اخصميها يدوياً/);
+});
+
+test('a full return keeps the lines and sets the order to restored', async () => {
+  const { db } = createDb(baseRequest, [
+    returnPiece(),
+    returnPiece({ id: 'i2', type: 'exchange', orderItemId: 'line-b', refundIncluded: false }),
+  ]);
+  setProcessReturnDb(db);
+  const { deps, calls } = fakeDeps({
+    getOrder: async () => liveOrder([{ id: 'line-a', quantity: 1 }, { id: 'line-b', quantity: 1 }]),
+  });
+
+  const result = await processReturnRequest('r1', { actor: 'staff' }, deps);
+
+  assert.equal(result.completed, true);
+  assert.equal(calls.lines.length, 0);
+  assert.equal(calls.restock.length, 2);
+  assert.deepEqual(calls.status, [['m1', 'o1', 'restored']]);
+});
+
+test('pieces of an earlier processed request count towards a full return', async () => {
+  const { db } = createDb({ ...baseRequest, type: 'return' }, [returnPiece()]);
+  setProcessReturnDb(db);
+  const { deps, calls } = fakeDeps({
+    getOrder: async () => liveOrder([{ id: 'line-a', quantity: 1 }, { id: 'line-b', quantity: 1 }]),
+    siblingPieces: async () => ['line-b'],
+  });
+
+  await processReturnRequest('r1', { actor: 'staff' }, deps);
+
+  assert.equal(calls.lines.length, 0);
+  assert.deepEqual(calls.status, [['m1', 'o1', 'restored']]);
+});
+
+test('exchange pieces stay on the order', async () => {
+  const { db } = createDb({ ...baseRequest, type: 'exchange' }, [returnPiece({ type: 'exchange', refundIncluded: false })]);
+  setProcessReturnDb(db);
+  const { deps, calls } = fakeDeps({ getOrder: async () => liveOrder([{ id: 'line-a', quantity: 2 }]) });
+
+  const result = await processReturnRequest('r1', { actor: 'staff' }, deps);
+
+  assert.equal(result.completed, true);
+  assert.equal(calls.lines.length, 0);
+  assert.equal(calls.restock.length, 1);
+  assert.equal(calls.status.length, 0);
+});
+
+test('a reopened request is never removed from the order twice', async () => {
+  const earlier = [
+    { at: '2026-12-01T00:00:00Z', step: 'salla_items', result: 'ok', details: { orderItemId: 'line-a', from: 2, to: 1, itemIds: ['i1'], product: 'Dress' } },
+  ];
+  // A reopen reset the damaged piece's restock state to none.
+  const { db } = createDb(
+    { ...baseRequest, type: 'return', processingAudit: earlier },
+    [returnPiece({ conditionStatus: 'damaged', refundIncluded: false })],
+  );
+  setProcessReturnDb(db);
+  const { deps, calls } = fakeDeps({ getOrder: async () => liveOrder([{ id: 'line-a', quantity: 1 }, { id: 'line-b', quantity: 1 }]) });
+
+  await processReturnRequest('r1', { actor: 'staff' }, deps);
+
+  assert.equal(calls.lines.length, 0);
+  assert.equal(calls.decrement.length, 0);
+});
+
+test('a refused order write leaves the piece to the normal restock and still completes', async () => {
+  const { db, state } = createDb({ ...baseRequest, type: 'return' }, [returnPiece()]);
+  setProcessReturnDb(db);
+  const { deps, calls } = fakeDeps({
+    getOrder: async () => liveOrder([{ id: 'line-a', quantity: 2 }]),
+    writeOrderLine: async () => {
+      throw new SallaCallError('سلة (422): لا يمكن تعديل الطلب', 422, false);
+    },
+  });
+
+  const result = await processReturnRequest('r1', { actor: 'staff' }, deps);
+
+  assert.equal(result.completed, true);
+  assert.equal(calls.restock.length, 1);
+  assert.equal(state.items[0].restockStatus, 'done');
+  assert.ok(state.request.processingAudit.some((e: any) => e.step === 'salla_items' && e.result === 'failed'));
+});
+
+test('an order write with an unknown outcome is not repeated and goes to staff', async () => {
+  const { db, state } = createDb({ ...baseRequest, type: 'return' }, [returnPiece()]);
+  setProcessReturnDb(db);
+  let attempts = 0;
+  const { deps, calls } = fakeDeps({
+    getOrder: async () => liveOrder([{ id: 'line-a', quantity: 2 }]),
+    writeOrderLine: async () => {
+      attempts += 1;
+      throw new SallaCallError('timeout', undefined, true);
+    },
+  });
+
+  const first = await processReturnRequest('r1', { actor: 'staff' }, deps);
+  assert.equal(first.completed, false);
+  assert.equal(calls.restock.length, 0);
+  assert.equal(state.items[0].restockStatus, 'requested');
+
+  // Retry after staff checked Salla: no second write.
+  const second = await processReturnRequest('r1', { actor: 'staff', confirmUnknownRestocks: true }, deps);
+  assert.equal(second.completed, true);
+  assert.equal(attempts, 1);
+});
+
+test('a piece staff restocked by hand is taken out once after Salla restocks it again', async () => {
+  const { db, state } = createDb({ ...baseRequest, type: 'return' }, [returnPiece()]);
+  setProcessReturnDb(db);
+  const { deps, calls } = fakeDeps({ getOrder: async () => liveOrder([{ id: 'line-a', quantity: 2 }]) });
+
+  await processReturnRequest('r1', { actor: 'staff', alreadyRestockedItemIds: ['i1'] }, deps);
+
+  assert.equal(calls.lines.length, 1);
+  assert.deepEqual(calls.decrement, [{ productId: 'p1', variantId: 'v1', quantity: 1 }]);
+  assert.equal(calls.restock.length, 0);
+  assert.equal(state.items[0].restockStatus, 'done');
 });

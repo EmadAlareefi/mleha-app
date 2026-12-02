@@ -1,12 +1,23 @@
 import { prisma } from '@/lib/prisma';
 import { log } from '@/app/lib/logger';
-import { incrementSallaStock } from '@/app/lib/salla-stock';
+import { decrementSallaStock, incrementSallaStock } from '@/app/lib/salla-stock';
+import { sallaMakeRequest } from '@/app/lib/salla-oauth';
+import { liveLines } from '@/app/lib/order-manage/items';
+import {
+  lineOptions,
+  ORDER_ITEMS_STEP,
+  planOrderRemoval,
+  removedPieceIds,
+  type LineOp,
+  type RemovalPlan,
+} from '@/app/lib/returns/order-line-removal';
 import { createSallaOrderHistoryEntry, updateSallaOrderStatus } from '@/app/lib/salla-order-status';
 import { getSallaOrder } from '@/app/lib/salla-api';
 import {
   findHistoryRefunds,
   listOrderTransactions,
   pickRefundableTransaction,
+  callSalla,
   refundTransaction,
   SallaCallError,
   type HistoryRefund,
@@ -32,11 +43,14 @@ import {
 /**
  * One-click processing of a received and inspected return request:
  *
+ *   0. order     — returned pieces of a partial return come off the Salla
+ *                  order; Salla restocks them itself (damaged ones are taken
+ *                  back out of stock)
  *   1. restock   — pieces inspected as `good` go back to Salla stock
  *   2. refund    — return pieces are refunded on the order's Salla payment
  *                  (Tabby orders: on the Tabby payment, via the Tabby API)
  *   3. coupon    — exchange pieces become one exchange coupon (WhatsApp)
- *   4. salla     — order status + history note
+ *   4. salla     — history note; status «مسترجع» only for a full return
  *   5. complete  — request closed
  *
  * Every step is idempotent and recorded in `processingAudit`, so "Retry"
@@ -82,6 +96,16 @@ export interface ProcessDependencies {
   afterStatusChange(returnRequestId: string): Promise<void>;
   releaseExchangeOrder(returnRequestId: string): Promise<{ released: boolean; reason?: string; message?: string }>;
   issueLeftoverCoupon(returnRequestId: string): Promise<{ code: string; amount: number } | null>;
+  /**
+   * Order-item ids of pieces in the order's other completed requests that are
+   * still on the Salla order (not removed by an earlier processing run).
+   */
+  siblingPieces(request: { id: string; merchantId: string; orderId: string }): Promise<string[]>;
+  /** The product's own option ids and values, for the PUT that lowers a line. */
+  productOptions(merchantId: string, productId: string): Promise<Array<{ id: string; values: Array<{ id: string }> }> | null>;
+  /** PUT a lower quantity (to > 0) or DELETE the line (to = 0). Throws SallaCallError. */
+  writeOrderLine(merchantId: string, change: { orderItemId: string; quantity: number; options: Array<{ id: string; value: string }> }): Promise<void>;
+  decrementStock(merchantId: string, item: { productId: string; variantId?: string | null; quantity: number }): Promise<{ ok: boolean; error?: string }>;
 }
 
 export const productionDependencies: ProcessDependencies = {
@@ -110,7 +134,58 @@ export const productionDependencies: ProcessDependencies = {
   afterStatusChange: (id) => syncLocalReturnPickupTask(id).then(() => undefined),
   releaseExchangeOrder: (id) => maybeReleaseExchangeOrderHold(id, { source: 'processing' }),
   issueLeftoverCoupon: (id) => issueLeftoverCoupon(id),
+  siblingPieces: loadSiblingPieces,
+  async productOptions(merchantId, productId) {
+    const id = String(productId).replace(/\D/g, '');
+    if (!id) return null;
+    const body = await sallaMakeRequest<any>(merchantId, `/products/${id}`, { throwOnError: true });
+    const options: any[] = Array.isArray(body?.data?.options) ? body.data.options : [];
+    return options.map((option) => ({
+      id: String(option?.id),
+      values: (Array.isArray(option?.values) ? option.values : []).map((value: any) => ({ id: String(value?.id) })),
+    }));
+  },
+  async writeOrderLine(merchantId, change) {
+    const path = `/orders/items/${encodeURIComponent(change.orderItemId)}`;
+    if (change.quantity > 0) {
+      await callSalla(merchantId, 'PUT', path, { quantity: change.quantity, options: change.options });
+    } else {
+      await callSalla(merchantId, 'DELETE', path);
+    }
+  },
+  async decrementStock(merchantId, item) {
+    const result = item.variantId
+      ? await decrementSallaStock('variant_id', item.variantId, item.quantity, { merchantId })
+      : await decrementSallaStock('product_id', item.productId, item.quantity, { merchantId });
+    return result.ok ? { ok: true } : { ok: false, error: result.error };
+  },
 };
+
+async function loadSiblingPieces(request: { id: string; merchantId: string; orderId: string }): Promise<string[]> {
+  const siblings = await prisma.returnRequest.findMany({
+    where: { merchantId: request.merchantId, orderId: request.orderId, id: { not: request.id }, status: 'completed' },
+    select: { processingAudit: true, items: { select: { id: true, orderItemId: true } } },
+  });
+  return siblings.flatMap((sibling) => {
+    const removed = removedPieceIds(sibling.processingAudit);
+    return sibling.items
+      .filter((item) => item.orderItemId && !removed.has(item.id))
+      .map((item) => String(item.orderItemId));
+  });
+}
+
+/** What the order step will do for this request, given the live order. */
+async function planRemoval(request: Request, liveOrder: any, deps: ProcessDependencies): Promise<RemovalPlan> {
+  const lines = liveOrder ? liveLines(liveOrder) : null;
+  const siblingPieces = await deps.siblingPieces(request).catch(() => null);
+  if (siblingPieces === null) return { linesKnown: false, fullReturn: false, ops: [], unmatched: [] };
+  return planOrderRemoval({
+    pieces: request.items.map((item) => ({ ...item, restockStatus: item.restockStatus || 'none' })),
+    lines,
+    removedIds: removedPieceIds(request.processingAudit),
+    siblingPieces,
+  });
+}
 
 /** Salla's order date strings are naive Riyadh time ("2026-11-10 14:05:00.000000"). */
 function parseSallaDate(value: unknown): Date | null {
@@ -239,6 +314,10 @@ export interface ProcessPreview {
     held: boolean;
     leftover: number;
   } | null;
+  /** Lines cut from the Salla order (partial returns only). */
+  orderChanges: Array<{ productName: string; variantName?: string | null; from: number; to: number }>;
+  /** Every piece is back: the order is set to «مسترجع» and keeps its lines. */
+  fullReturn: boolean;
   warnings: string[];
 }
 
@@ -257,6 +336,14 @@ export async function buildProcessPreview(
   const order = await deps.getOrder(request.merchantId, request.orderId).catch(() => null);
   const amounts = await computeRequestAmounts(request, order);
   const warnings: string[] = [];
+  const removal = await planRemoval(request, order, deps);
+  const removing = new Set(removal.ops.flatMap((op) => op.itemIds));
+  if (!removal.linesKnown && request.items.some((item) => item.type === 'return')) {
+    warnings.push('تعذر قراءة منتجات الطلب من سلة: لن تُحذف القطع المرتجعة من الطلب ولن تتغير حالته.');
+  }
+  if (removal.unmatched.length > 0) {
+    warnings.push(`${removal.unmatched.length} قطعة لم تُطابق منتجات الطلب في سلة، لن تُحذف منه.`);
+  }
   const closed = ['completed', 'cancelled', 'rejected'].includes(request.status);
   const inspected = allItemsInspected(request.items);
 
@@ -266,7 +353,11 @@ export async function buildProcessPreview(
     if (item.restockStatus === 'requested') {
       return { ...base, action: 'unknown' as const, reason: 'لم يتأكد إرجاعها للمخزون، تحقق في سلة' };
     }
-    if (item.conditionStatus === 'good') return { ...base, action: 'restock' as const };
+    if (item.conditionStatus === 'good') {
+      return removing.has(item.id)
+        ? { ...base, action: 'restock' as const, reason: 'تعود للمخزون مع حذفها من الطلب في سلة' }
+        : { ...base, action: 'restock' as const };
+    }
     return { ...base, action: 'skip' as const, reason: item.conditionStatus ? 'القطعة ليست بحالة جيدة' : 'لم يتم فحص القطعة' };
   });
 
@@ -358,6 +449,8 @@ export async function buildProcessPreview(
     restock,
     coupon,
     exchangeOrder,
+    orderChanges: removal.ops.map((op) => ({ productName: op.productName, variantName: op.variantName, from: op.from, to: op.to })),
+    fullReturn: removal.fullReturn,
     warnings,
   };
 }
@@ -446,6 +539,12 @@ export async function processReturnRequest(
     }
     const order = await deps.getOrder(request.merchantId, request.orderId).catch(() => null);
 
+    // 0. Partial return: take the returned pieces off the Salla order. Salla
+    //    restocks them itself, so this runs before the app's own restock.
+    const removal = await planRemoval(request, order, deps);
+    await runOrderRemovalStep(request, removal, deps, record, blockers, new Set(options.alreadyRestockedItemIds ?? []));
+    request = (await loadRequest(requestId))!;
+
     // 1. Restock good pieces only.
     for (const item of request.items) {
       if (item.restockStatus === 'done' || item.restockStatus === 'skipped') continue;
@@ -520,10 +619,15 @@ export async function processReturnRequest(
 
     // 4. Salla order status + history note. Not blocking: the money is settled.
     request = (await loadRequest(requestId))!;
-    const note = buildHistoryNote(request, amounts);
-    if (SALLA_DONE_STATUS_SLUG) {
+    const note = buildHistoryNote(request, amounts, [...audit, ...auditOf(request)]);
+    if (SALLA_DONE_STATUS_SLUG && removal.fullReturn) {
       const status = await deps.setOrderStatus(request.merchantId, request.orderId, SALLA_DONE_STATUS_SLUG);
       record('salla_status', status.success ? 'ok' : 'failed', { slug: SALLA_DONE_STATUS_SLUG, error: status.error });
+    } else if (SALLA_DONE_STATUS_SLUG) {
+      // A partial return keeps the order's status: the customer kept pieces.
+      record('salla_status', 'skipped', {
+        reason: removal.linesKnown ? 'إرجاع جزئي' : 'تعذر قراءة منتجات الطلب من سلة',
+      });
     }
     const history = await deps.addOrderHistory(request.merchantId, request.orderId, note);
     record('salla_history', history.success ? 'ok' : 'failed', { error: history.error });
@@ -753,7 +857,112 @@ async function runExchangeOrderStep(
   }
 }
 
-function buildHistoryNote(request: Request, amounts: RequestAmounts) {
+function auditOf(request: Request): AuditEntry[] {
+  return Array.isArray(request.processingAudit) ? (request.processingAudit as unknown as AuditEntry[]) : [];
+}
+
+/**
+ * Step 0. Each line is written once; a write whose outcome is unknown is never
+ * repeated (its pieces stay `requested`, which the restock step turns into a
+ * "check in Salla, then confirm" blocker). A known failure leaves the pieces to
+ * the normal restock, so stock stays right and the return still closes.
+ */
+async function runOrderRemovalStep(
+  request: Request,
+  removal: RemovalPlan,
+  deps: ProcessDependencies,
+  record: (step: string, result: AuditEntry['result'], details?: Record<string, unknown>) => void,
+  blockers: string[],
+  restockedByHand: Set<string>,
+) {
+  const hasReturnPieces = request.items.some((item) => item.type === 'return');
+  if (!removal.linesKnown) {
+    if (hasReturnPieces) record(ORDER_ITEMS_STEP, 'failed', { error: 'تعذر قراءة منتجات الطلب من سلة' });
+    return;
+  }
+  if (removal.unmatched.length > 0) {
+    record(ORDER_ITEMS_STEP, 'skipped', { reason: 'القطع لا تطابق منتجات الطلب في سلة', unmatchedItemIds: removal.unmatched });
+  }
+
+  for (const op of removal.ops) {
+    const details = { orderItemId: op.orderItemId, product: op.productName, from: op.from, to: op.to, itemIds: op.itemIds };
+    let options: Array<{ id: string; value: string }> = [];
+    if (op.to > 0) {
+      const productOptions = await deps.productOptions(request.merchantId, op.productId).catch(() => null);
+      const built = productOptions ? lineOptions(productOptions, op.valueIds) : null;
+      if (!built) {
+        record(ORDER_ITEMS_STEP, 'failed', { ...details, error: 'تعذر قراءة خيارات المنتج من سلة' });
+        continue;
+      }
+      options = built;
+    }
+
+    const items = request.items.filter((item) => op.itemIds.includes(item.id));
+    // Marked first: if the call dies, nobody restocks these pieces blindly.
+    for (const item of items) {
+      await db.returnItem.update({ where: { id: item.id }, data: { restockStatus: 'requested' } });
+    }
+    try {
+      await deps.writeOrderLine(request.merchantId, { orderItemId: op.orderItemId, quantity: op.to, options });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const unknown = !(error instanceof SallaCallError) || error.outcomeUnknown;
+      if (unknown) {
+        record(ORDER_ITEMS_STEP, 'unknown', { ...details, error: message });
+        blockers.push(`لم يتأكد حذف "${op.productName}" من طلب سلة: ${message}. تحقق منه في سلة ثم أكّد.`);
+      } else {
+        for (const item of items) {
+          await db.returnItem.update({ where: { id: item.id }, data: { restockStatus: item.restockStatus || 'none' } });
+        }
+        record(ORDER_ITEMS_STEP, 'failed', { ...details, error: message });
+      }
+      continue;
+    }
+    record(ORDER_ITEMS_STEP, 'ok', details);
+
+    // Salla put every removed piece back in stock. A good piece staff already
+    // restocked by hand is now counted twice, so it is taken out once, like a
+    // damaged one.
+    for (const item of items) {
+      const byHand = item.conditionStatus === 'good' && restockedByHand.has(item.id);
+      if (item.conditionStatus === 'good' && !byHand) {
+        await db.returnItem.update({ where: { id: item.id }, data: { restockStatus: 'done', restockedAt: new Date() } });
+        record('restock', 'ok', { itemId: item.id, product: item.productName, restockedBySalla: true });
+        continue;
+      }
+      const taken = await deps
+        .decrementStock(request.merchantId, { productId: item.productId, variantId: item.variantId, quantity: item.quantity })
+        .catch((error) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }));
+      await db.returnItem.update({
+        where: { id: item.id },
+        data: byHand ? { restockStatus: 'done', restockedAt: new Date() } : { restockStatus: 'skipped' },
+      });
+      record('restock', taken.ok ? (byHand ? 'ok' : 'skipped') : 'failed', {
+        itemId: item.id,
+        product: item.productName,
+        condition: item.conditionStatus,
+        restockedOutsideApp: byHand || undefined,
+        removedFromStock: taken.ok,
+        error: taken.error,
+      });
+      if (!taken.ok) {
+        blockers.push(
+          byHand
+            ? `أعادت سلة "${op.productName}" للمخزون مرة ثانية (أُعيدت يدوياً من قبل)، وتعذر خصمها: ${taken.error}. اخصمي قطعة يدوياً من سلة ثم أعيدي المحاولة.`
+            : `أعادت سلة "${op.productName}" للمخزون وهي ليست بحالة جيدة، وتعذر خصمها: ${taken.error}. اخصميها يدوياً من سلة ثم أعيدي المحاولة.`,
+        );
+      }
+    }
+  }
+}
+
+function removedLines(audit: AuditEntry[]): LineOp[] {
+  return audit
+    .filter((entry) => entry.step === ORDER_ITEMS_STEP && entry.result === 'ok' && entry.details)
+    .map((entry) => entry.details as unknown as LineOp);
+}
+
+function buildHistoryNote(request: Request, amounts: RequestAmounts, audit: AuditEntry[] = []) {
   const currency = amounts.currency === 'SAR' ? 'ر.س' : amounts.currency;
   const lines = request.items.map((item) => {
     const type = item.type === 'exchange' ? 'استبدال' : 'استرجاع';
@@ -771,6 +980,14 @@ function buildHistoryNote(request: Request, amounts: RequestAmounts) {
   }
   if (request.leftoverCouponCode) {
     parts.push(`كوبون الرصيد المتبقي: ${request.leftoverCouponCode}`);
+  }
+  const removed = removedLines(audit);
+  if (removed.length > 0) {
+    parts.push(
+      `حُذفت من الطلب: ${removed
+        .map((op) => `${op.productName} (${op.to > 0 ? `${op.from} ← ${op.to}` : 'حُذف المنتج'})`)
+        .join('، ')}`,
+    );
   }
   return parts.join('\n');
 }

@@ -17,6 +17,7 @@
  * Writes (add --confirm):
  *   --step flag        --order <id>                      put the do-not-ship flag on the test order
  *   --step unflag      --order <id>                      remove it again
+ *   --step status      --order <id> --slug delivered     POST /orders/{id}/status (or --status-id <id>)
  *   --step put-order   --order <id> --body '<json>'      PUT /orders/{id}
  *   --step item-add    --order <id> --body '<json>'      POST /orders/items (order_id is added)
  *   --step item-update --order <id> --item <itemId> --body '<json>'   PUT /orders/items/{itemId}
@@ -36,8 +37,8 @@ import { SALLA_CANCELED_STATUS_ID } from '@/app/lib/salla-exchange-order';
 
 loadEnvConfig(process.cwd());
 
-const WRITE_STEPS = new Set(['flag', 'unflag', 'put-order', 'item-add', 'item-update', 'item-delete', 'refund', 'cancel']);
-const SALLA_WRITE_STEPS = new Set(['put-order', 'item-add', 'item-update', 'item-delete', 'refund', 'cancel']);
+const WRITE_STEPS = new Set(['flag', 'unflag', 'status', 'put-order', 'item-add', 'item-update', 'item-delete', 'refund', 'cancel']);
+const SALLA_WRITE_STEPS = new Set(['status', 'put-order', 'item-add', 'item-update', 'item-delete', 'refund', 'cancel']);
 const FLAG_NOTE = 'probe-order-manage: test order, do not pack';
 
 function arg(name: string): string | undefined {
@@ -291,6 +292,11 @@ async function stepFind() {
 async function runWrite(step: string, orderId: string): Promise<unknown> {
   const id = encodeURIComponent(orderId);
   switch (step) {
+    case 'status': {
+      const statusId = arg('status-id');
+      const body = statusId ? { status_id: Number(statusId) } : { slug: need('slug') };
+      return callSalla(merchantId(), 'POST', `/orders/${id}/status`, body);
+    }
     case 'put-order':
       return callSalla(merchantId(), 'PUT', `/orders/${id}`, parseBody());
     case 'item-add':
