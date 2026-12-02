@@ -4,6 +4,7 @@ import { NEW_ORDER_STATUS_ID } from '@/app/lib/order-prep/sync-rules';
 import { STATE_LABELS, type ShippingState } from './rules';
 import { getShippingSettings, type ShippingSettings } from './settings';
 import { MERCHANT_ID } from './tasks';
+import { excludeTestCouponSql, getTestCouponCodes } from '@/app/lib/test-coupons';
 import { processShippingTask } from './worker';
 
 /** Supervisor view of shipping v2: what's waiting, what's stuck, who's shipping. */
@@ -176,6 +177,7 @@ export async function getShippingBoard(): Promise<ShippingBoardData> {
  * hasn't been printed (new station or old page).
  */
 export async function getCompanyBacklog(startOfDay: Date): Promise<CompanyBacklogRow[]> {
+  const testCoupons = await getTestCouponCodes();
   const [rows, printedRows] = await Promise.all([
     prisma.$queryRaw<
       Array<{
@@ -207,6 +209,7 @@ export async function getCompanyBacklog(startOfDay: Date): Promise<CompanyBacklo
         LEFT JOIN "SallaShipment" s ON s."merchantId" = o."merchantId" AND s."orderId" = o."orderId"
         WHERE o."merchantId" = ${MERCHANT_ID}
           AND coalesce(s."labelPrinted", false) = false
+          ${excludeTestCouponSql('o', testCoupons)}
           AND (
             (o."statusSlug" IN ('under_review', 'in_progress') AND (t.state IS NULL OR t.state NOT IN ('printed', 'cancelled')))
             -- Creating the waybill moves the order to "تم التنفيذ" in Salla before

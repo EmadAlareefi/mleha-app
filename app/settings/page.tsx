@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useSession } from 'next-auth/react';
 import AdCredentialsSettings from './AdCredentialsSettings';
+import TestCouponsSettings from './TestCouponsSettings';
 import Link from 'next/link';
 import { AppPageShell } from '@/components/dashboard/app-page-shell';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -241,6 +242,7 @@ export default function SettingsPage() {
           </Link>
         </div>
       </form>}
+      {isAdmin && <div className="mt-6"><TestCouponsSettings /></div>}
       <AdCredentialsSettings />
     </AppPageShell>
   );

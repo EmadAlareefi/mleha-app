@@ -174,7 +174,7 @@ export default function ShipApp({ userName, isSupervisor }: { userName: string; 
   }, [lookup, orderId, waiting]);
 
   useEffect(() => {
-    if (printWhenReady && view?.state === 'label_ready' && !view.flags.doNotShip && busy === null) {
+    if (printWhenReady && view?.state === 'label_ready' && !view.flags.doNotShip && !view.flags.testCoupon && busy === null) {
       void print();
     }
   }, [busy, print, printWhenReady, view]);
@@ -212,6 +212,7 @@ export default function ShipApp({ userName, isSupervisor }: { userName: string; 
 
   const primary = (() => {
     if (!view) return null;
+    if (view.flags.testCoupon) return { label: 'طلب اختبار — لا تشحن', disabled: true, onClick: () => undefined };
     if (view.flags.doNotShip) return { label: 'لا تشحن — سلّمه للمشرف', disabled: true, onClick: () => undefined };
     switch (view.state) {
       case 'label_ready':
@@ -368,7 +369,7 @@ export default function ShipApp({ userName, isSupervisor }: { userName: string; 
               disabled={primary.disabled || busy !== null || arming}
               className={cn(
                 'flex h-16 flex-1 items-center justify-center gap-2 rounded-2xl px-3 text-lg font-extrabold text-white shadow-md active:scale-[0.98]',
-                primary.disabled || arming ? 'bg-muted-foreground/40' : view.flags.doNotShip ? 'bg-red-600' : 'bg-emerald-600',
+                primary.disabled || arming ? 'bg-muted-foreground/40' : view.flags.doNotShip || view.flags.testCoupon ? 'bg-red-600' : 'bg-emerald-600',
               )}
             >
               {busy && busy !== 'problem' && <Loader2 className="h-5 w-5 animate-spin" />}

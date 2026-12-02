@@ -12,6 +12,7 @@ import { getShippingCompanyName } from '@/app/lib/shipping-company';
 import { canRetryAtStation, decidePrint, normalizeCode, STATE_LABELS, type ShippingState } from './rules';
 import { printLabelUrl, resolveLabelPrinter } from './printing';
 import { ensureShippingTask, MERCHANT_ID, methodForOrder } from './tasks';
+import { findOrderTestCoupon, getTestCouponCodes, matchTestCoupon, TEST_ORDER_MESSAGE } from '@/app/lib/test-coupons';
 import type { StationError, StationView } from './types';
 import { processShippingTask } from './worker';
 
@@ -70,7 +71,7 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
   });
   if (!order) return null;
 
-  const [prepRow, sallaShipment, doNotShip, highPriority, gift, existingTask, stops] = await Promise.all([
+  const [prepRow, sallaShipment, doNotShip, highPriority, gift, existingTask, stops, testCodes] = await Promise.all([
     prisma.orderPrepAssignment.findUnique({
       where: key,
       select: { status: true, userName: true, completedAt: true, orderData: true },
@@ -84,7 +85,9 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
     prisma.orderGiftFlag.findUnique({ where: key, select: { reason: true, notes: true } }),
     prisma.shippingTask.findUnique({ where: key }),
     loadLastStops([orderId]).catch(() => null),
+    getTestCouponCodes(),
   ]);
+  const testCoupon = matchTestCoupon(order.rawOrder, testCodes);
   const orderNumber = order.referenceId || order.orderNumber || order.orderId;
   const localShipment = await prisma.localShipment.findFirst({
     where: { merchantId: MERCHANT_ID, OR: [{ orderId }, { orderNumber }] },
@@ -93,7 +96,7 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
 
   const packed = prepRow?.status === 'completed';
   let task = existingTask;
-  if (!task && (packed || sallaShipment?.labelUrl || localShipment)) {
+  if (!task && !testCoupon && (packed || sallaShipment?.labelUrl || localShipment)) {
     task = await ensureShippingTask(orderId, packed ? 'prep' : 'manual').catch((error) => {
       log.warn('Shipping station could not create task', { orderId, error: error instanceof Error ? error.message : error });
       return null;
@@ -152,6 +155,7 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
     prep: { packed, packedBy: packed ? prepRow?.userName ?? null : null, packedAt: iso(prepRow?.completedAt), shortIndexes },
     flags: {
       doNotShip: doNotShip ? { notes: doNotShip.notes, by: doNotShip.createdByName } : null,
+      testCoupon,
       highPriority: highPriority ? { reason: highPriority.reason, notes: highPriority.notes } : null,
       gift: gift ? { reason: gift.reason, notes: gift.notes } : null,
     },
@@ -170,6 +174,7 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
   };
 
   const kickTaskId =
+    !testCoupon &&
     task &&
     task.method === 'salla' &&
     task.state === 'queued' &&
@@ -188,6 +193,7 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
  */
 export async function printForStation(orderId: string, user: Shipper, printKey: string): Promise<Result<null>> {
   const key = { merchantId_orderId: { merchantId: MERCHANT_ID, orderId } };
+  if (await findOrderTestCoupon(MERCHANT_ID, orderId)) return fail(409, 'test_order', TEST_ORDER_MESSAGE);
   const task = await ensureShippingTask(orderId, 'manual');
   if (!task) return fail(404, 'not_found', 'لم يتم العثور على الطلب');
   if (task.lastPrintKey === printKey && task.printCount > 0) return { ok: true, value: null, message: 'تم إرسال البوليصة مسبقاً' };
@@ -286,6 +292,7 @@ export async function printForStation(orderId: string, user: Shipper, printKey: 
  * is taken, never made twice. Capped so the station isn't left waiting.
  */
 export async function createNowForStation(orderId: string): Promise<Result<null>> {
+  if (await findOrderTestCoupon(MERCHANT_ID, orderId)) return fail(409, 'test_order', TEST_ORDER_MESSAGE);
   const task = await ensureShippingTask(orderId, 'manual');
   if (!task) return fail(404, 'not_found', 'لم يتم العثور على الطلب');
   if (task.method !== 'salla') return fail(409, 'wrong_method', 'هذا الطلب لا يُشحن عبر شركات سلة');
@@ -328,6 +335,7 @@ export async function createNowForStation(orderId: string): Promise<Result<null>
  * so two taps can't create two shipments.
  */
 export async function shipLocalForStation(orderId: string, deliveryAgentId: string, user: Shipper): Promise<Result<null>> {
+  if (await findOrderTestCoupon(MERCHANT_ID, orderId)) return fail(409, 'test_order', TEST_ORDER_MESSAGE);
   const task = await ensureShippingTask(orderId, 'manual');
   if (!task) return fail(404, 'not_found', 'لم يتم العثور على الطلب');
   if (task.state === 'printed' && task.localShipmentId) return { ok: true, value: null, message: 'الشحنة المحلية موجودة مسبقاً' };

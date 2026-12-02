@@ -15,6 +15,7 @@ import {
 import { createShippingPolicy, fetchOutgoingShipment } from './salla-policy';
 import { getShippingSettings } from './settings';
 import { ensureShippingTask, findPackedOrdersWithoutTask } from './tasks';
+import { findOrderTestCoupon, TEST_ORDER_MESSAGE } from '@/app/lib/test-coupons';
 
 /**
  * The background side of shipping v2: create the Salla shipment for packed
@@ -175,6 +176,7 @@ export async function processShippingTask(taskId: string, options: { force?: boo
         select: { id: true },
       });
       if (doNotShip) return block(task, 'الطلب موقوف عن الشحن (لا تشحن)');
+      if (await findOrderTestCoupon(task.merchantId, task.orderId)) return block(task, TEST_ORDER_MESSAGE);
       if (await isOrderHeldByCustomer(task.merchantId, task.orderId)) return block(task, CUSTOMER_HOLD_MESSAGE);
 
       const promo = await promoLimitBlock({

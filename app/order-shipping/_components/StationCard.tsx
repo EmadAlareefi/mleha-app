@@ -11,6 +11,13 @@ const WAITING_STATES = new Set(['queued', 'creating', 'awaiting_label']);
 
 /** Banner colour and text for the order's shipping state. */
 function stateTone(view: StationView): { tone: string; title: string; detail: string | null } {
+  if (view.flags.testCoupon) {
+    return {
+      tone: 'border-red-600 bg-red-600 text-white',
+      title: '🧪 طلب اختبار — لا تشحنه',
+      detail: `مُستخدم فيه كوبون الاختبار «${view.flags.testCoupon}» — سلّمه للمشرف`,
+    };
+  }
   if (view.flags.doNotShip) {
     return {
       tone: 'border-red-600 bg-red-600 text-white',

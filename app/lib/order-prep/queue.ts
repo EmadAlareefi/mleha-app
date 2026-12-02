@@ -5,6 +5,7 @@ import { detectInternationalOrder } from '@/app/lib/order-destination';
 import { resolveOrderPrepSallaStatusId } from '@/app/lib/order-prep-salla-status';
 import { getPromoProductIds, promoLimitBlock } from '@/app/lib/promo-limit';
 import { getViolatingPromoOrderIds } from '@/app/lib/promo-limit-monitor';
+import { excludeTestCouponSql, getTestCouponCodes } from '@/app/lib/test-coupons';
 import { loadLocations } from './locations';
 import { buildPrepOrder, trimOrderData } from './payload';
 import {
@@ -66,17 +67,20 @@ export type QueueContext = {
   nowMs: number;
   /** Supervisor priority rules (priority-rules.ts); absent = none. */
   priority?: ResolvedPriority;
+  /** Test coupon codes (Settings page): their orders never enter the queue. */
+  testCoupons?: string[];
 };
 
 async function loadQueueContext(): Promise<QueueContext> {
   const nowMs = Date.now();
-  const [settings, promoIds, violators, priority] = await Promise.all([
+  const [settings, promoIds, violators, priority, testCoupons] = await Promise.all([
     getPrepSettings(),
     getPromoProductIds(MERCHANT_ID).catch((): string[] => []),
     getViolatingPromoOrderIds(MERCHANT_ID).catch(() => new Set<string>()),
     loadResolvedPriority(nowMs),
+    getTestCouponCodes(),
   ]);
-  return { settings, promoIds, violatorIds: [...violators], nowMs, priority };
+  return { settings, promoIds, violatorIds: [...violators], nowMs, priority, testCoupons };
 }
 
 const leaseUntil = (ctx: QueueContext) => new Date(ctx.nowMs + ctx.settings.leaseMinutes * 60_000);
@@ -94,7 +98,8 @@ function isUniqueViolation(error: unknown): boolean {
  * A replacement order the returns app created waits until its return passed
  * inspection (exchangeOrderHoldActive) — the Salla hold status alone can lag the
  * payment webhook by a few seconds. Fully covered replacements stay "pending
- * payment" in Salla, so released ones are let through that filter.
+ * payment" in Salla, so released ones are let through that filter. Orders
+ * placed with a test coupon (Settings page) are left out entirely.
  */
 function eligibleWhere(ctx: QueueContext): Prisma.Sql {
   return Prisma.sql`
@@ -130,6 +135,7 @@ function eligibleWhere(ctx: QueueContext): Prisma.Sql {
       WHERE si."merchantId" = s."merchantId" AND si."orderId" = s."orderId" AND si."holdActive" = true
     )
     AND NOT (s."orderId" = ANY(${ctx.violatorIds}::text[]))
+    ${excludeTestCouponSql('s', ctx.testCoupons ?? [])}
   `;
 }
 

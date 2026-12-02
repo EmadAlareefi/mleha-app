@@ -36,6 +36,8 @@ export type StationView = {
   };
   flags: {
     doNotShip: { notes: string | null; by: string | null } | null;
+    /** Placed with a test coupon (Settings page): never shipped. */
+    testCoupon: string | null;
     highPriority: { reason: string | null; notes: string | null } | null;
     gift: { reason: string | null; notes: string | null } | null;
   };
