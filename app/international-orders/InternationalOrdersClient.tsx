@@ -7,7 +7,9 @@ import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { formatAgeAr } from '@/app/lib/order-prep/riyadh-time';
 import type { InternationalOrderRow, Stage } from '@/app/lib/international-orders/service';
 
-type Filter = 'attention' | 'all' | 'held';
+type Filter = 'attention' | 'all' | 'sent' | 'held';
+
+const wasSent = (o: InternationalOrderRow) => Boolean(o.shippingInfo?.sentAt);
 
 const REFRESH_MS = 60_000;
 
@@ -58,6 +60,7 @@ export default function InternationalOrdersClient() {
   const [holding, setHolding] = useState<InternationalOrderRow | null>(null);
   const [reason, setReason] = useState('');
   const [releasing, setReleasing] = useState<InternationalOrderRow | null>(null);
+  const [messaging, setMessaging] = useState<InternationalOrderRow | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -102,6 +105,7 @@ export default function InternationalOrdersClient() {
     return {
       attention: list.filter((o) => o.missing.length > 0 && !o.hold).length,
       all: list.length,
+      sent: list.filter(wasSent).length,
       held: list.filter((o) => o.hold).length,
     };
   }, [orders]);
@@ -109,7 +113,9 @@ export default function InternationalOrdersClient() {
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (orders ?? [])
-      .filter((o) => (filter === 'held' ? o.hold : filter === 'attention' ? o.missing.length > 0 && !o.hold : true))
+      .filter((o) =>
+        filter === 'held' ? o.hold : filter === 'sent' ? wasSent(o) : filter === 'attention' ? o.missing.length > 0 && !o.hold : true,
+      )
       .filter((o) =>
         !q
           ? true
@@ -131,6 +137,7 @@ export default function InternationalOrdersClient() {
   const tabs: Array<{ key: Filter; label: string }> = [
     { key: 'attention', label: `بيانات ناقصة (${counts.attention})` },
     { key: 'all', label: `الكل (${counts.all})` },
+    { key: 'sent', label: `أُرسلت لها الرسالة (${counts.sent})` },
     { key: 'held', label: `موقوفة (${counts.held})` },
   ];
 
@@ -192,6 +199,9 @@ export default function InternationalOrdersClient() {
                     {stage.label}
                     {o.packerName && o.stage === 'preparing' ? ` · ${o.packerName}` : ''}
                   </span>
+                  {wasSent(o) ? (
+                    <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs text-emerald-700">✓ أُرسلت رسالة الاستكمال</span>
+                  ) : null}
                   {o.hold ? <span className="rounded-full bg-rose-100 px-3 py-1 text-xs text-rose-700">موقوف</span> : null}
                 </div>
               </div>
@@ -234,6 +244,17 @@ export default function InternationalOrdersClient() {
                 {o.shippingInfo ? <span>{SHIPPING_INFO[o.shippingInfo.status] ?? o.shippingInfo.status}</span> : null}
               </div>
 
+              {o.shippingInfo?.sentAt || o.shippingInfo?.sendError ? (
+                <div className="mt-2 text-xs text-neutral-600">
+                  {o.shippingInfo.sentAt ? `أُرسلت رسالة الاستكمال منذ ${ageOf(o.shippingInfo.sentAt)}` : ''}
+                  {o.shippingInfo.reminderSentAt ? ` · التذكير منذ ${ageOf(o.shippingInfo.reminderSentAt)}` : ''}
+                  {o.shippingInfo.submittedAt ? ` · ردّت العميلة منذ ${ageOf(o.shippingInfo.submittedAt)}` : ''}
+                  {o.shippingInfo.sendError ? (
+                    <span className="mt-1 block rounded bg-amber-50 px-2 py-1 text-amber-800">تعذر الإرسال: {o.shippingInfo.sendError}</span>
+                  ) : null}
+                </div>
+              ) : null}
+
               {o.hold ? (
                 <div className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">
                   {o.hold.notes || 'موقوف عن الشحن'}
@@ -244,6 +265,22 @@ export default function InternationalOrdersClient() {
               ) : null}
 
               <div className="mt-3 flex flex-wrap gap-2">
+                {!o.shippingInfo?.submittedAt && (!o.shippingInfo || ['pending', 'failed'].includes(o.shippingInfo.status)) ? (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => setMessaging(o)}
+                    className="rounded-lg border border-sky-300 px-3 py-1.5 text-sm text-sky-700 disabled:opacity-50"
+                  >
+                    {busy === `send:${o.orderId}` ? (
+                      <Loader2 className="inline h-4 w-4 animate-spin" />
+                    ) : wasSent(o) ? (
+                      'إعادة ارسال رسالة اكمال البيانات'
+                    ) : (
+                      'ارسال رسالة اكمال البيانات للعميل'
+                    )}
+                  </button>
+                ) : null}
                 {o.hold ? (
                   o.hold.ownHold ? (
                     <button
@@ -304,6 +341,25 @@ export default function InternationalOrdersClient() {
           const order = holding;
           setHolding(null);
           post({ action: 'hold', orderId: order.orderId, reason }, `hold:${order.orderId}`, 'تم إيقاف الطلب');
+        }}
+      />
+
+      <ConfirmationDialog
+        open={messaging !== null}
+        title={messaging ? `رسالة اكمال البيانات للطلب #${messaging.orderNumber}` : ''}
+        message={
+          messaging && wasSent(messaging)
+            ? 'أُرسلت الرسالة من قبل. ستُرسل مرة أخرى للعميلة عبر واتساب.'
+            : 'ستُرسل للعميلة عبر واتساب رسالة فيها رابط لاستكمال الاسم الثلاثي والعنوان. الطلب لا يتوقف في المستودع بسببها.'
+        }
+        confirmLabel="ارسال"
+        cancelLabel="تراجع"
+        onCancel={() => setMessaging(null)}
+        onConfirm={() => {
+          if (!messaging) return;
+          const order = messaging;
+          setMessaging(null);
+          post({ action: 'send_message', orderId: order.orderId }, `send:${order.orderId}`, 'أُرسلت الرسالة');
         }}
       />
 

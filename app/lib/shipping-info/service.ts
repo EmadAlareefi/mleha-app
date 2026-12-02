@@ -31,7 +31,7 @@ const APPLY_LOCK_MS = 5 * 60_000;
 
 const asRecord = (value: unknown): AnyRecord => (value && typeof value === 'object' ? (value as AnyRecord) : {});
 
-function customerPhoneOf(order: AnyRecord): string {
+export function customerPhoneOf(order: AnyRecord): string {
   const customer = asRecord(order.customer);
   return normalizePhoneWithDialCode(
     customer.mobile ?? customer.phone ?? '',
@@ -39,7 +39,7 @@ function customerPhoneOf(order: AnyRecord): string {
   );
 }
 
-function orderNumberOf(order: AnyRecord): string {
+export function orderNumberOf(order: AnyRecord): string {
   return String(order.reference_id ?? order.referenceId ?? order.order_number ?? order.id ?? '').trim();
 }
 

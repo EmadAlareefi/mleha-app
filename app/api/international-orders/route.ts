@@ -8,6 +8,7 @@ import {
   holdInternationalOrder,
   listInternationalOrders,
   releaseInternationalOrder,
+  sendCompletionMessage,
 } from '@/app/lib/international-orders/service';
 
 export const runtime = 'nodejs';
@@ -35,7 +36,7 @@ export async function GET() {
   }
 }
 
-/** POST { action: 'hold', orderId, reason } | { action: 'release', orderId }. */
+/** POST { action: 'hold', orderId, reason } | { action: 'release' | 'send_message', orderId }. */
 export async function POST(request: Request) {
   const auth = await requireUser();
   if ('response' in auth) return auth.response;
@@ -56,6 +57,11 @@ export async function POST(request: Request) {
     if (body.action === 'release') {
       const result = await releaseInternationalOrder(orderId);
       log.info('International orders: release', { orderId, by: actor.name, ok: result.ok });
+      return NextResponse.json({ success: result.ok, error: result.error }, { status: result.ok ? 200 : 400 });
+    }
+    if (body.action === 'send_message') {
+      const result = await sendCompletionMessage(orderId);
+      log.info('International orders: completion message', { orderId, by: actor.name, ok: result.ok, error: result.error });
       return NextResponse.json({ success: result.ok, error: result.error }, { status: result.ok ? 200 : 400 });
     }
     return NextResponse.json({ success: false, error: 'إجراء غير معروف' }, { status: 400 });

@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { detectInternationalOrder } from '@/app/lib/order-destination';
 import { extractShippingInfo, findMissingFields, type MissingField } from '@/app/lib/shipping-info/rules';
+import { customerPhoneOf, orderNumberOf, sendShippingInfoMessage } from '@/app/lib/shipping-info/service';
 
 /**
  * The international-orders review page: an optional extra look at the
@@ -59,7 +60,14 @@ export type InternationalOrderRow = {
   total: string;
   missing: MissingField[];
   hold: { notes: string; by: string | null; at: string; ownHold: boolean } | null;
-  shippingInfo: { status: string; holdActive: boolean } | null;
+  shippingInfo: {
+    status: string;
+    holdActive: boolean;
+    sentAt: string | null;
+    reminderSentAt: string | null;
+    sendError: string | null;
+    submittedAt: string | null;
+  } | null;
 };
 
 function shippingDetails(raw: unknown) {
@@ -120,7 +128,7 @@ export async function listInternationalOrders(): Promise<InternationalOrderRow[]
     prisma.orderPrepAssignment.findMany({ where, select: { orderId: true, status: true, user: { select: { name: true } } } }),
     prisma.sallaShipment.findMany({ where, select: { orderId: true, trackingNumber: true } }),
     prisma.orderDoNotShipFlag.findMany({ where, select: { orderId: true, notes: true, createdByName: true, createdAt: true } }),
-    prisma.shippingInfoRequest.findMany({ where, select: { orderId: true, status: true, holdActive: true } }),
+    prisma.shippingInfoRequest.findMany({ where, select: { orderId: true, status: true, holdActive: true, sentAt: true, reminderSentAt: true, sendError: true, submittedAt: true } }),
   ]);
   const byOrder = <T extends { orderId: string }>(rows: T[]) => new Map(rows.map((row) => [row.orderId, row]));
   const assignmentOf = byOrder(assignments);
@@ -178,7 +186,16 @@ export async function listInternationalOrders(): Promise<InternationalOrderRow[]
             ownHold: (flag.notes ?? '').startsWith(INTERNATIONAL_HOLD_PREFIX),
           }
         : null,
-      shippingInfo: request ? { status: request.status, holdActive: request.holdActive } : null,
+      shippingInfo: request
+        ? {
+            status: request.status,
+            holdActive: request.holdActive,
+            sentAt: request.sentAt?.toISOString() ?? null,
+            reminderSentAt: request.reminderSentAt?.toISOString() ?? null,
+            sendError: request.sendError,
+            submittedAt: request.submittedAt?.toISOString() ?? null,
+          }
+        : null,
     };
   });
 }
@@ -225,4 +242,50 @@ export async function releaseInternationalOrder(orderId: string): Promise<{ ok: 
   }
   await prisma.orderDoNotShipFlag.delete({ where: key });
   return { ok: true };
+}
+
+/**
+ * Sends the customer the WhatsApp link to complete the shipping info (the same
+ * form as the automatic hold). When the order has no request yet, one is made
+ * WITHOUT a hold: the warehouse keeps going, and whatever the customer submits
+ * is written to Salla as long as the order has not shipped.
+ */
+export async function sendCompletionMessage(orderId: string): Promise<{ ok: boolean; error?: string }> {
+  const key = { merchantId_orderId: { merchantId: MERCHANT_ID, orderId } };
+  let request = await prisma.shippingInfoRequest.findUnique({ where: key });
+  if (request && (request.submittedAt || request.status === 'applied')) {
+    return { ok: false, error: 'العميلة أرسلت بياناتها مسبقًا' };
+  }
+  if (request && !['pending', 'failed'].includes(request.status)) {
+    return { ok: false, error: 'طلب استكمال البيانات مغلق لهذا الطلب' };
+  }
+  if (!request) {
+    const order = await prisma.sallaOrder.findUnique({ where: key, select: { rawOrder: true, statusCustomId: true } });
+    if (!order) return { ok: false, error: 'الطلب غير موجود' };
+    const raw = (order.rawOrder ?? {}) as AnyRecord;
+    const info = extractShippingInfo(raw);
+    const phone = customerPhoneOf(raw);
+    if (!phone) return { ok: false, error: 'لا يوجد رقم جوال للعميلة' };
+    try {
+      request = await prisma.shippingInfoRequest.create({
+        data: {
+          merchantId: MERCHANT_ID,
+          orderId,
+          orderNumber: orderNumberOf(raw) || null,
+          missingFields: findMissingFields(info),
+          country: info.countryCode || info.country || null,
+          customerPhone: phone,
+          customerName: info.name || null,
+          originalStatusId: order.statusCustomId,
+          holdActive: false,
+          holdStatusSet: false,
+        },
+      });
+    } catch {
+      request = await prisma.shippingInfoRequest.findUnique({ where: key });
+      if (!request) return { ok: false, error: 'تعذر إنشاء الطلب' };
+    }
+  }
+  const result = await sendShippingInfoMessage(request.id);
+  return result.sent ? { ok: true } : { ok: false, error: result.error ?? 'تعذر الإرسال' };
 }
