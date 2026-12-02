@@ -103,6 +103,10 @@ export function buildPieceViews(order: ReturnsOrder, pieces: PublicPiece[]): Pie
     .map((piece) => {
       const item = items.get(piece.orderItemId)!;
       const name = item.name || item.product?.name || 'منتج';
+      const paid = getOrderItemUnitPrice(item as Parameters<typeof getOrderItemUnitPrice>[0]);
+      // The server's price wins: on a second exchange it adds back the first coupon.
+      const price = typeof piece.unitPrice === 'number' && Number.isFinite(piece.unitPrice) ? piece.unitPrice : paid;
+      const listPrice = getOrderItemUnitListPrice(item as Parameters<typeof getOrderItemUnitListPrice>[0]);
       const unit = piece.lineQuantity > 1 ? ` (القطعة ${piece.unitIndex + 1} من ${piece.lineQuantity})` : '';
       return {
         key: pieceKey(piece.orderItemId, piece.unitIndex),
@@ -110,8 +114,8 @@ export function buildPieceViews(order: ReturnsOrder, pieces: PublicPiece[]): Pie
         name: `${name}${unit}`,
         imageUrl: itemImage(item),
         details: itemDetails(item),
-        price: getOrderItemUnitPrice(item as Parameters<typeof getOrderItemUnitPrice>[0]),
-        listPrice: getOrderItemUnitListPrice(item as Parameters<typeof getOrderItemUnitListPrice>[0]),
+        price,
+        listPrice: Math.max(listPrice, price),
       };
     });
 }

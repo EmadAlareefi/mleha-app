@@ -10,7 +10,7 @@ import {
   calculateExchangeCouponAmount,
   SALLA_CUSTOMER_MARKUP,
 } from '@/lib/returns/exchange-coupon-amount';
-import { getOriginalShippingFee, shouldGrantCouponFreeShipping } from '@/lib/returns/fees';
+import { exchangeFeeKind, getOriginalShippingFee, shouldGrantCouponFreeShipping } from '@/lib/returns/fees';
 import { splitRequestFinancials } from '@/lib/returns/request-financials';
 
 const DEFAULT_COUPON_EXPIRY_DAYS = Number(process.env.EXCHANGE_COUPON_DEFAULT_EXPIRY_DAYS || '30');
@@ -62,7 +62,7 @@ export async function computeRequestAmounts(request: RequestWithItems, liveOrder
   const hasExchange = itemTypes.has('exchange');
 
   if (hasExchange && !hasReturn) {
-    const quote = order ? getReturnFeeQuoteForOrder(order, 'exchange') : undefined;
+    const quote = order ? getReturnFeeQuoteForOrder(order, exchangeFeeKind(request.repeatExchange)) : undefined;
     const calc = applyCouponAmountOverride(
       calculateExchangeCouponAmount(request, order ? order.amounts : undefined, quote, order?.options),
       request.couponAmountOverride,
@@ -83,7 +83,7 @@ export async function computeRequestAmounts(request: RequestWithItems, liveOrder
 
   const rate = Number(request.feeExchangeRate) > 0 ? Number(request.feeExchangeRate) : 1;
   const returnQuote = order ? getReturnFeeQuoteForOrder(order, 'return') : null;
-  const exchangeQuote = order ? getReturnFeeQuoteForOrder(order, 'exchange') : null;
+  const exchangeQuote = order ? getReturnFeeQuoteForOrder(order, exchangeFeeKind(request.repeatExchange)) : null;
   const storedShipping = Number(request.shippingAmount);
   const split = splitRequestFinancials({
     pieces: request.items.map((item) => ({

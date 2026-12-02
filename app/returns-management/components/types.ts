@@ -76,6 +76,9 @@ export interface ReturnRequest {
   processedAt?: string | null;
   receivedAt?: string | null;
   exchangeMode?: 'coupon' | 'order' | string;
+  /** Second exchange of an order bought with an exchange coupon: coupon only, 60 SAR fee. */
+  repeatExchange?: boolean | null;
+  sourceCouponCode?: string | null;
   exchangeCreditAmount?: number | string | null;
   exchangeOrderId?: string | null;
   exchangeOrderNumber?: string | null;

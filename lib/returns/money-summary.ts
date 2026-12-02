@@ -17,6 +17,7 @@ export interface MoneyInput {
   totalRefundAmount?: NumericValue;
   couponAmount?: NumericValue;
   couponAmountOverride?: NumericValue;
+  repeatExchange?: boolean | null;
   returnFee?: NumericValue;
   shippingAmount?: NumericValue;
   feeExchangeRate?: NumericValue;
@@ -81,6 +82,7 @@ export function summarizeRequestMoney(request: MoneyInput): MoneySummary {
       currency: request.currency,
       feeExchangeRate: request.feeExchangeRate,
       couponAmountOverride: request.couponAmountOverride,
+      repeatExchange: request.repeatExchange,
     });
     refundAmount = recomputed.refundAmount;
     creditAmount = recomputed.creditAmount;

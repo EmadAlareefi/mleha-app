@@ -2,6 +2,7 @@ import { ONE_RIYAL_OFFER_ITEM_MESSAGE } from './categories';
 import { RIBBON_REMOVED_MESSAGE } from './protection-ribbon';
 import { getOrderItemUnitPrice } from './item-price';
 import { getOrderItemProductId } from './order-item-id';
+import { REPEAT_EXCHANGE_ONLY_MESSAGE } from './repeat-exchange';
 
 /**
  * Returns v2 works on *pieces*: one physical unit of one order line. A line
@@ -21,7 +22,8 @@ export type PieceBlockCode =
   | 'DISCOUNTED_CATEGORY'
   | 'RETURN_PERIOD_EXPIRED'
   | 'RIBBON_REMOVED'
-  | 'ALREADY_REQUESTED';
+  | 'ALREADY_REQUESTED'
+  | 'REPEAT_EXCHANGE_ONLY';
 
 export interface PieceEligibility {
   allowedTypes: PieceType[];
@@ -51,6 +53,11 @@ export interface PieceRuleContext {
   windowOverride?: boolean;
   /** Which types the override allows past the window; `both` when unset. */
   windowOverrideScope?: WindowOverrideScope | null;
+  /**
+   * The order was bought with an exchange coupon: this is a second exchange,
+   * exchange only (see ./repeat-exchange.ts).
+   */
+  repeatExchange?: boolean;
 }
 
 export const DISCOUNTED_PIECE_MESSAGE = 'منتجات التخفيضات غير قابلة للإرجاع أو الاستبدال';
@@ -67,6 +74,16 @@ export const OVERRIDE_NOT_APPLICABLE_MESSAGE =
 
 /** Rules for one product, independent of which piece of it the customer picks. */
 export function productEligibility(productId: string, ctx: PieceRuleContext): PieceEligibility {
+  const base = baseProductEligibility(productId, ctx);
+  if (!ctx.repeatExchange || base.blockedCode) return base;
+  // A second exchange is coupon-only exchange, whatever the categories allow.
+  if (!base.allowedTypes.includes('exchange')) {
+    return { allowedTypes: [], blockedCode: 'REPEAT_EXCHANGE_ONLY', blockedReason: REPEAT_EXCHANGE_ONLY_MESSAGE };
+  }
+  return { allowedTypes: ['exchange'], exchangeOnlyReason: base.exchangeOnlyReason ?? REPEAT_EXCHANGE_ONLY_MESSAGE };
+}
+
+function baseProductEligibility(productId: string, ctx: PieceRuleContext): PieceEligibility {
   // Precedence mirrors the original create route: a 1 SAR item would otherwise
   // be reported as "exchange only" through its other categories.
   if (ctx.oneRiyalProductIds.has(productId)) {
@@ -126,8 +143,16 @@ export interface OrderPiece {
   unitPrice: number;
 }
 
-/** Expands every order line into one entry per physical piece. */
-export function expandOrderPieces(order: { items?: OrderLineLike[] | null } | null | undefined): OrderPiece[] {
+/**
+ * Expands every order line into one entry per physical piece.
+ *
+ * `unitCreditByOrderItemId` adds a per-unit amount to the paid price: on a
+ * second exchange, the share of the first exchange coupon each unit used.
+ */
+export function expandOrderPieces(
+  order: { items?: OrderLineLike[] | null } | null | undefined,
+  unitCreditByOrderItemId?: Record<string, number> | null,
+): OrderPiece[] {
   const pieces: OrderPiece[] = [];
   for (const line of order?.items || []) {
     const orderItemId = String(line?.id ?? '').trim();
@@ -141,7 +166,9 @@ export function expandOrderPieces(order: { items?: OrderLineLike[] | null } | nu
       variantName: line.variant?.name,
       productName: line.name || line.product?.name || 'منتج',
       productSku: line.sku || line.product?.sku,
-      unitPrice: getOrderItemUnitPrice(line as any),
+      unitPrice:
+        Math.round((getOrderItemUnitPrice(line as any) + Math.max(0, unitCreditByOrderItemId?.[orderItemId] ?? 0)) * 100) /
+        100,
     };
     for (let unitIndex = 0; unitIndex < quantity; unitIndex++) {
       pieces.push({ ...base, unitIndex });
@@ -232,12 +259,14 @@ export function resolveRequestedPieces(
   options: {
     rules: (productId: string) => PieceEligibility;
     claimed?: Set<string>;
+    /** Second exchange: per-unit share of the first coupon, added to the price. */
+    unitCreditByOrderItemId?: Record<string, number> | null;
   },
 ): ResolvePiecesResult {
   if (!Array.isArray(requested) || requested.length === 0) {
     return { ok: false, code: 'EMPTY', error: 'الرجاء اختيار قطعة واحدة على الأقل' };
   }
-  const byKey = new Map(expandOrderPieces(order).map((piece) => [pieceKey(piece.orderItemId, piece.unitIndex), piece]));
+  const byKey = new Map(expandOrderPieces(order, options.unitCreditByOrderItemId).map((piece) => [pieceKey(piece.orderItemId, piece.unitIndex), piece]));
   const seen = new Set<string>();
   const pieces: ResolvedPiece[] = [];
 

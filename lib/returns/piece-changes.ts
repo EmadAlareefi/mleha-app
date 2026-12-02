@@ -38,6 +38,8 @@ export interface PlanRequest {
   currency?: string | null;
   feeExchangeRate?: NumericValue;
   exchangeLinesCount?: number;
+  /** Second exchange of an already-exchanged order: exchange (coupon) only. */
+  repeatExchange?: boolean | null;
   items: PlanPiece[];
 }
 
@@ -64,7 +66,8 @@ export type BlockCode =
   | 'EXCHANGE_ORDER_BUSY'
   | 'ACTIVE_REPLACEMENT'
   | 'ERP_POSTED'
-  | 'LEFTOVER_COUPON';
+  | 'LEFTOVER_COUPON'
+  | 'REPEAT_EXCHANGE';
 
 export type WarningCode =
   | 'EXCHANGE_ONLY_CATEGORY'
@@ -125,6 +128,7 @@ export const BLOCK_MESSAGES: Record<BlockCode, string> = {
   ACTIVE_REPLACEMENT: 'للطلب طلب بديل نشط. ألغي الطلب البديل أولاً (يُسترجع أي فرق دفعه العميل) ثم غيّري نوع القطع.',
   ERP_POSTED: 'تم ترحيل رسوم المرتجع إلى نظام ERP؛ لا يمكن تغيير نوع القطع.',
   LEFTOVER_COUPON: 'تم إصدار كوبون الرصيد المتبقي؛ لا يمكن تغيير نوع القطع.',
+  REPEAT_EXCHANGE: 'هذا استبدال ثانٍ لطلب تم استبداله مسبقاً؛ متاح للاستبدال بكوبون فقط ولا يمكن تحويل قطعه إلى إرجاع.',
 };
 
 const asType = (value: unknown): PieceType => (value === 'exchange' ? 'exchange' : 'return');
@@ -171,6 +175,7 @@ export function planPieceChanges(request: PlanRequest, input: PieceChangeInput, 
   if (diffs.length === 0) return block('NO_CHANGE');
 
   const typeChanged = diffs.some((diff) => diff.from.type !== diff.to.type);
+  if (request.repeatExchange && diffs.some((diff) => diff.to.type === 'return')) return block('REPEAT_EXCHANGE');
   const refundStatus = request.refundStatus || 'none';
   if (refundStatus === 'requested' || refundStatus === 'unknown') return block('REFUND_IN_FLIGHT');
   if (refundStatus === 'refunded') return block('REFUNDED');
@@ -196,7 +201,12 @@ export function planPieceChanges(request: PlanRequest, input: PieceChangeInput, 
   const hasOverride = Number(request.couponAmountOverride) > 0;
   const clearsOverride = exchangeSetChanged && hasOverride;
 
-  const common = { shippingAmount: request.shippingAmount, currency: request.currency, feeExchangeRate: request.feeExchangeRate };
+  const common = {
+    shippingAmount: request.shippingAmount,
+    currency: request.currency,
+    feeExchangeRate: request.feeExchangeRate,
+    repeatExchange: request.repeatExchange,
+  };
   const before = storedRequestAmounts({
     ...common,
     items: request.items.map((item) => ({ type: item.type, price: item.price, quantity: item.quantity, refundIncluded: item.refundIncluded })),

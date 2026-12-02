@@ -1,10 +1,11 @@
 import {
   buildReturnFeeQuote,
   normalizeReturnCurrency,
+  type ReturnFeeKind,
   type ReturnFeeQuote,
 } from '@/lib/returns/fees';
 
-type ReturnRequestType = 'return' | 'exchange';
+type ReturnRequestType = ReturnFeeKind;
 type UnknownRecord = Record<string, unknown>;
 
 const RATE_ENV_KEY = 'RETURN_FEE_SAR_RATES_JSON';
@@ -150,10 +151,10 @@ export function getReturnFeeQuoteForOrder(order: unknown, type: ReturnRequestTyp
   throw new MissingReturnFeeExchangeRateError(currency);
 }
 
-export function getReturnFeeQuotesForOrder(order: unknown) {
+export function getReturnFeeQuotesForOrder(order: unknown, options: { repeatExchange?: boolean } = {}) {
   return {
     return: getReturnFeeQuoteForOrder(order, 'return'),
-    exchange: getReturnFeeQuoteForOrder(order, 'exchange'),
+    exchange: getReturnFeeQuoteForOrder(order, options.repeatExchange ? 'repeat_exchange' : 'exchange'),
   };
 }
 

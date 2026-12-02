@@ -3,7 +3,11 @@ import { getShippingTotal } from './shipping';
 const roundCurrency = (value: number) => Math.round(value * 100) / 100;
 const BASE_FEE_CURRENCY = 'SAR';
 
-type ReturnRequestType = 'return' | 'exchange';
+/**
+ * `repeat_exchange` is the second exchange of an order that was itself bought
+ * with an exchange coupon: coupon only, charged like a return (60 SAR).
+ */
+export type ReturnFeeKind = 'return' | 'exchange' | 'repeat_exchange';
 
 export type ReturnFeeExchangeRateSource = 'sar' | 'salla' | 'env' | 'stored';
 
@@ -29,10 +33,18 @@ export interface ReturnFeeQuote {
  */
 export const RETURN_SHIPMENT_LEG_FEE = 30;
 export const EXCHANGE_SHIPMENT_LEG_FEE = 20;
+/** Second exchange of an already-exchanged order: 30 per leg, 60 total. */
+export const REPEAT_EXCHANGE_SHIPMENT_LEG_FEE = 30;
 export const RETURN_FEE_BASE_CURRENCY = BASE_FEE_CURRENCY;
 
-export function getShipmentLegFee(type: ReturnRequestType): number {
+export function getShipmentLegFee(type: ReturnFeeKind): number {
+  if (type === 'repeat_exchange') return REPEAT_EXCHANGE_SHIPMENT_LEG_FEE;
   return type === 'exchange' ? EXCHANGE_SHIPMENT_LEG_FEE : RETURN_SHIPMENT_LEG_FEE;
+}
+
+/** The fee kind for exchange pieces of a request. */
+export function exchangeFeeKind(repeatExchange?: boolean | null): ReturnFeeKind {
+  return repeatExchange ? 'repeat_exchange' : 'exchange';
 }
 
 /**
@@ -40,7 +52,7 @@ export function getShipmentLegFee(type: ReturnRequestType): number {
  * (original outbound + return/exchange). 60 SAR for returns, 40 SAR for
  * exchanges.
  */
-export function getProcessingFee(type: ReturnRequestType): number {
+export function getProcessingFee(type: ReturnFeeKind): number {
   return getShipmentLegFee(type) * 2;
 }
 
@@ -75,7 +87,7 @@ export function convertSarFeeToCurrency(amountSar: number, sarPerCurrencyUnit: n
 }
 
 export function buildReturnFeeQuote(
-  type: ReturnRequestType,
+  type: ReturnFeeKind,
   currencyInput?: unknown,
   sarPerCurrencyUnit = 1,
   exchangeRateSource: ReturnFeeExchangeRateSource = 'sar',

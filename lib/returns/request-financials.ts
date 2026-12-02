@@ -1,4 +1,4 @@
-import { buildReturnFeeQuote, normalizeReturnCurrency } from './fees';
+import { buildReturnFeeQuote, exchangeFeeKind, normalizeReturnCurrency } from './fees';
 
 type ReturnRequestType = 'return' | 'exchange';
 type NumericValue = number | string | { toString(): string } | null | undefined;
@@ -16,6 +16,8 @@ interface RecalculateReturnRequestFinancialsInput {
   returnFee?: NumericValue;
   shippingAmount?: NumericValue;
   items: ReturnRequestItemAmount[];
+  /** Second exchange of an already-exchanged order: the exchange fee is 60. */
+  repeatExchange?: boolean | null;
 }
 
 const roundCurrency = (value: number) => Math.round(value * 100) / 100;
@@ -42,12 +44,18 @@ export function recalculateReturnRequestFinancials({
   returnFee,
   shippingAmount,
   items,
+  repeatExchange,
 }: RecalculateReturnRequestFinancialsInput) {
   const storedRefund = toFiniteNumber(totalRefundAmount);
   const storedFee = toFiniteNumber(returnFee);
   const storedRate = toFiniteNumber(exchangeRate);
   const safeRate = storedRate !== null && storedRate > 0 ? storedRate : 1;
-  const feeQuote = buildReturnFeeQuote(type, currency, safeRate, 'stored');
+  const feeQuote = buildReturnFeeQuote(
+    type === 'exchange' ? exchangeFeeKind(repeatExchange) : type,
+    currency,
+    safeRate,
+    'stored',
+  );
 
   const itemAndShippingTotal = items.reduce((total, item) => {
     const price = toFiniteNumber(item.price) ?? 0;
@@ -163,6 +171,8 @@ export interface StoredAmountsInput {
   feeExchangeRate?: NumericValue;
   /** Credit set by hand in returns-management; wins over the calculated credit. */
   couponAmountOverride?: NumericValue;
+  /** Second exchange of an already-exchanged order: the exchange fee is 60. */
+  repeatExchange?: boolean | null;
 }
 
 export interface StoredAmounts {
@@ -200,7 +210,8 @@ export function storedRequestAmounts(input: StoredAmountsInput): StoredAmounts {
     })),
     originalShipping: Math.max(0, toFiniteNumber(input.shippingAmount) ?? 0),
     returnProcessingFee: buildReturnFeeQuote('return', currency, safeRate, source).processingFee,
-    exchangeProcessingFee: buildReturnFeeQuote('exchange', currency, safeRate, source).processingFee,
+    exchangeProcessingFee: buildReturnFeeQuote(exchangeFeeKind(input.repeatExchange), currency, safeRate, source)
+      .processingFee,
   });
   const override = toFiniteNumber(input.couponAmountOverride);
   const hasExchange = split.requestType !== 'return';

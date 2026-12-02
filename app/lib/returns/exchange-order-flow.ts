@@ -259,7 +259,7 @@ export async function createExchangeOrderForRequest(
   deps: ExchangeFlowDeps = productionExchangeDeps,
 ): Promise<CreateExchangeOrderResult> {
   const request = await deps.db.returnRequest.findUnique({ where: { id: requestId }, include: { exchangeLines: true } });
-  if (!request || request.exchangeMode !== 'order') {
+  if (!request || request.exchangeMode !== 'order' || request.repeatExchange) {
     return { ok: false, error: 'not an exchange-order request', fellBackToCoupon: true };
   }
   if (request.exchangeOrderId) {
@@ -886,12 +886,16 @@ type StaffRequest = {
   exchangeOrderId?: string | null;
   exchangePaymentStatus?: string | null;
   customerId?: string | null;
+  repeatExchange?: boolean | null;
   items?: Array<{ type?: string | null }>;
 };
 
 /** Why staff can't build a replacement order for this request right now (empty: they can). */
 export function staffReplacementBlockers(request: StaffRequest): string[] {
   const blockers: string[] = [];
+  if (request.repeatExchange) {
+    blockers.push('هذا استبدال ثانٍ لطلب تم شراؤه بكوبون استبدال؛ يتم بكوبون فقط ولا يُنشأ له طلب بديل.');
+  }
   if (['completed', 'cancelled', 'rejected'].includes(request.status)) blockers.push('الطلب مغلق؛ أعيديه للمراجعة أولاً.');
   if (request.processingStatus === 'processing') blockers.push(STAFF_LOCK_MESSAGE);
   if (!(request.items ?? []).some((item) => item.type === 'exchange')) {

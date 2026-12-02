@@ -1,4 +1,5 @@
 import {
+  exchangeFeeKind,
   buildReturnFeeQuote,
   getOrderOptionsTotal,
   getOriginalShippingFee,
@@ -20,6 +21,8 @@ interface StoredExchangeAmounts {
   currency?: string | null;
   feeExchangeRate?: number | string | { toString(): string } | null;
   feeExchangeRateSource?: string | null;
+  /** Second exchange of an already-exchanged order: the fee is 60, not 40. */
+  repeatExchange?: boolean | null;
 }
 
 interface OrderShippingAmounts {
@@ -107,7 +110,7 @@ export function calculateExchangeCouponAmount(
   const quote =
     feeQuote ??
     buildReturnFeeQuote(
-      'exchange',
+      exchangeFeeKind(request.repeatExchange),
       request.currency || 'SAR',
       exchangeRate && exchangeRate > 0 ? exchangeRate : 1,
       request.feeExchangeRateSource === 'salla' ||

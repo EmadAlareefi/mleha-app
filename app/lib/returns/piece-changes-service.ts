@@ -160,6 +160,7 @@ function toPlanRequest(request: LoadedRequest, processingStatus?: string): PlanR
     currency: request.currency,
     feeExchangeRate: request.feeExchangeRate,
     exchangeLinesCount: request.exchangeLines?.length ?? 0,
+    repeatExchange: request.repeatExchange,
     items: request.items.map((item) => ({
       id: item.id,
       type: item.type,

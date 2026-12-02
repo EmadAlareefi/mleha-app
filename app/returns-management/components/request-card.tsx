@@ -91,6 +91,14 @@ export function RequestCard({ request, selected, selectable, busy, onToggleSelec
               </span>
               <Badge className={cn('px-1.5', TYPE_COLORS[money.derivedType] || TYPE_COLORS.return)}>{typeLabel(money.derivedType)}</Badge>
               <Badge className={cn('px-1.5 @3xl:hidden', STAGE_BADGE[stage])}>{STAGE_LABELS[stage]}</Badge>
+              {request.repeatExchange && (
+                <Badge
+                  className="border-orange-200 bg-orange-100 px-1.5 text-orange-800"
+                  title={request.sourceCouponCode ? `شُري الطلب بالكوبون ${request.sourceCouponCode}` : undefined}
+                >
+                  استبدال ثانٍ · كوبون فقط · رسوم 60
+                </Badge>
+              )}
             </div>
             <p className="truncate text-sm text-muted-foreground">{request.customerName}</p>
             <p className="text-xs text-muted-foreground/80">

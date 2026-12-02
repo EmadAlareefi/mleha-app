@@ -33,7 +33,12 @@ import {
   extractGeneratedReturnTrackingNumbers,
 } from '@/app/lib/returns/salla-return-tracking';
 import { extractSallaTrackingNumber } from '@/app/lib/salla-shipment';
-import { extractAppliedCouponCodes } from '@/app/lib/returns/exchange-order';
+import { resolveRepeatExchange } from '@/app/lib/returns/repeat-exchange';
+import {
+  REPEAT_EXCHANGE_LIMIT_ERROR,
+  REPEAT_EXCHANGE_LIMIT_MESSAGE,
+  REPEAT_EXCHANGE_RETURN_BLOCKED_MESSAGE,
+} from '@/lib/returns/repeat-exchange';
 import { normalizePhoneWithDialCode } from '@/app/lib/phone';
 import {
   buildMissingReturnFeeRateMessage,
@@ -200,20 +205,28 @@ async function createReturnRequest(request: NextRequest) {
       );
     }
 
-    // Orders that already carry an exchange coupon (EX…) are the result of a
-    // previous exchange and cannot be returned or exchanged again.
-    const appliedCouponCodes = extractAppliedCouponCodes(order as any);
-    if (appliedCouponCodes.some((code) => code.toUpperCase().startsWith('EX'))) {
-      log.warn('Rejected return/exchange request for already-exchanged order', {
+    // Orders bought with an exchange coupon (EX…) can be exchanged once more:
+    // coupon only, 60 SAR fee, priced with the first coupon added back. A third
+    // exchange is refused. See lib/returns/repeat-exchange.ts.
+    const repeat = await resolveRepeatExchange(body.merchantId, order);
+    if (repeat.kind === 'blocked') {
+      log.warn('Rejected return/exchange request for an order exchanged twice', {
         merchantId: body.merchantId,
         orderId: body.orderId,
       });
 
       return NextResponse.json({
-        error: 'هذا الطلب تم استبداله مسبقاً ولا يمكن إرجاعه أو استبداله مرة أخرى',
+        error: REPEAT_EXCHANGE_LIMIT_ERROR,
         errorCode: 'ORDER_ALREADY_EXCHANGED',
-        message: 'تم استخدام كوبون استبدال على هذا الطلب سابقاً، لذلك لا يمكن إنشاء طلب إرجاع أو استبدال جديد له.',
+        message: REPEAT_EXCHANGE_LIMIT_MESSAGE,
       }, { status: 400 });
+    }
+    const isRepeatExchange = repeat.kind === 'repeat';
+    if (isRepeatExchange && body.exchange?.mode === 'order') {
+      return NextResponse.json(
+        { error: REPEAT_EXCHANGE_RETURN_BLOCKED_MESSAGE, errorCode: 'REPEAT_EXCHANGE_COUPON_ONLY' },
+        { status: 400 },
+      );
     }
 
     // Proof the requester owns this order. The lookup endpoint applies the same
@@ -237,7 +250,11 @@ async function createReturnRequest(request: NextRequest) {
       ? body.pieces
       : legacyItemsToPieces(body.items, body.type);
 
-    const pieceRules = await loadPieceRules(body.merchantId, order);
+    const pieceRules = await loadPieceRules(
+      body.merchantId,
+      order,
+      isRepeatExchange ? { repeatExchange: true, unitCreditByOrderItemId: repeat.unitCreditByOrderItemId } : {},
+    );
     const deliveryDateResult = pieceRules.deliveryDateResult;
     const deliveryDate = deliveryDateResult.date;
 
@@ -258,6 +275,7 @@ async function createReturnRequest(request: NextRequest) {
     const resolution = resolveRequestedPieces(order, requestedPieces, {
       rules: pieceRules.rules,
       claimed: pieceRules.claimed,
+      unitCreditByOrderItemId: isRepeatExchange ? repeat.unitCreditByOrderItemId : null,
     });
 
     if (!resolution.ok) {
@@ -282,6 +300,13 @@ async function createReturnRequest(request: NextRequest) {
     }
 
     const resolvedPieces = resolution.pieces;
+    // The per-piece rules already allow only exchange here; this is the backstop.
+    if (isRepeatExchange && resolvedPieces.some((piece) => piece.type !== 'exchange')) {
+      return NextResponse.json(
+        { error: REPEAT_EXCHANGE_RETURN_BLOCKED_MESSAGE, errorCode: 'REPEAT_EXCHANGE_COUPON_ONLY' },
+        { status: 400 },
+      );
+    }
     const requestType = deriveRequestType(resolvedPieces.map((piece) => piece.type));
     // Lines and quantities for the carrier waybill.
     const resolvedItems = groupPiecesIntoLines(resolvedPieces);
@@ -305,8 +330,9 @@ async function createReturnRequest(request: NextRequest) {
     let feeQuote;
     let exchangeFeeQuote;
     try {
-      feeQuote = getReturnFeeQuoteForOrder(order, requestType === 'exchange' ? 'exchange' : 'return');
-      exchangeFeeQuote = getReturnFeeQuoteForOrder(order, 'exchange');
+      const exchangeKind = isRepeatExchange ? 'repeat_exchange' : 'exchange';
+      feeQuote = getReturnFeeQuoteForOrder(order, requestType === 'exchange' ? exchangeKind : 'return');
+      exchangeFeeQuote = getReturnFeeQuoteForOrder(order, exchangeKind);
     } catch (error) {
       if (error instanceof MissingReturnFeeExchangeRateError) {
         return NextResponse.json(
@@ -482,6 +508,9 @@ async function createReturnRequest(request: NextRequest) {
 
         type: requestType,
         status: 'pending_review',
+        ...(isRepeatExchange
+          ? { repeatExchange: true, sourceCouponCode: repeat.sourceCouponCode, exchangeMode: 'coupon' }
+          : {}),
         reason: body.reason,
         reasonDetails: body.reasonDetails,
 

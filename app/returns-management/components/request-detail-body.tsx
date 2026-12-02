@@ -50,6 +50,11 @@ export function DetailHeader({
       </span>
       <Badge className={cn('px-1.5', TYPE_COLORS[money.derivedType] || TYPE_COLORS.return)}>{typeLabel(money.derivedType)}</Badge>
       <Badge className={cn('px-1.5', STAGE_BADGE[request.stage])}>{STAGE_LABELS[request.stage]}</Badge>
+      {request.repeatExchange && (
+        <Badge className="border-orange-200 bg-orange-100 px-1.5 text-orange-800">
+          استبدال ثانٍ · كوبون فقط · رسوم 60{request.sourceCouponCode ? ` · شُري بالكوبون ${request.sourceCouponCode}` : ''}
+        </Badge>
+      )}
       {loading && <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label="جاري التحديث" />}
     </span>
   );

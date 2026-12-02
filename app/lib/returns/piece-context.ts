@@ -56,8 +56,17 @@ export function buildWindowContext(input: {
   return { windowExpiredProductIds, windowExpiredMessages };
 }
 
-export async function loadPieceRules(merchantId: string, order: any) {
-  const pieces = expandOrderPieces(order);
+export async function loadPieceRules(
+  merchantId: string,
+  order: any,
+  options: {
+    /** Second exchange of an order bought with an exchange coupon: exchange only. */
+    repeatExchange?: boolean;
+    /** Per-unit share of the first exchange coupon, added to the piece price. */
+    unitCreditByOrderItemId?: Record<string, number> | null;
+  } = {},
+) {
+  const pieces = expandOrderPieces(order, options.unitCreditByOrderItemId);
   const productIds = Array.from(new Set(pieces.map((piece) => piece.productId)));
   const [categoriesByProductId, override, deliveryDateResult, existing] = await Promise.all([
     getCategoryNamesByProductId(merchantId, productIds),
@@ -88,6 +97,7 @@ export async function loadPieceRules(merchantId: string, order: any) {
     windowExpiredMessages,
     windowOverride,
     windowOverrideScope,
+    repeatExchange: Boolean(options.repeatExchange),
   };
 
   const claimed = claimedPieceKeys(
@@ -118,6 +128,11 @@ export interface PublicPiece {
   exchangeOnlyReason?: string;
   returnOnlyReason?: string;
   alreadyRequested: boolean;
+  /**
+   * What the server credits for this piece. Equals the paid unit price except on
+   * a second exchange, where the share of the first exchange coupon is added.
+   */
+  unitPrice?: number;
 }
 
 /** The per-piece view the customer form renders. */
@@ -140,6 +155,7 @@ export function toPublicPieces(
       exchangeOnlyReason: eligibility.exchangeOnlyReason,
       returnOnlyReason: eligibility.returnOnlyReason,
       alreadyRequested,
+      unitPrice: piece.unitPrice,
     };
   });
 }

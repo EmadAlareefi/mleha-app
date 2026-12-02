@@ -1081,6 +1081,12 @@ model ReturnRequest {
   leftoverCouponAmount   Decimal?  @db.Decimal(10, 2)
   exchangeOrderError     String?   @db.Text
 
+  // Second exchange of an order that was itself bought with an exchange coupon:
+  // coupon only, 60 SAR fee (see app/lib/returns/repeat-exchange.ts). A third
+  // exchange is refused because the source request carries this flag.
+  repeatExchange   Boolean @default(false)
+  sourceCouponCode String?
+
   adminNotes String?   @db.Text
   reviewedBy String? // Admin who reviewed
   reviewedAt DateTime?

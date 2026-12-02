@@ -153,6 +153,8 @@ export default function ReturnsPage() {
   const [states, setStates] = useState<Record<string, PieceState>>({});
   const [chosenMode, setMode] = useState<ExchangeMode>('order');
   const [exchangeOrdersEnabled, setExchangeOrdersEnabled] = useState<boolean | null>(null);
+  /** The order was bought with an exchange coupon: exchange again by coupon only, 60 SAR fee. */
+  const [repeatExchange, setRepeatExchange] = useState(false);
   const [cart, setCart] = useState<ExchangeCartLine[]>([]);
   const [openProductId, setOpenProductId] = useState<string | null>(null);
   const [paymentMethods, setPaymentMethods] = useState<Array<{ slug: string; label: string }>>([]);
@@ -168,7 +170,8 @@ export default function ReturnsPage() {
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
 
-  const mode: ExchangeMode = exchangeOrdersEnabled ? chosenMode : 'coupon';
+  const replacementAllowed = exchangeOrdersEnabled === true && !repeatExchange;
+  const mode: ExchangeMode = replacementAllowed ? chosenMode : 'coupon';
 
   /* ---------- navigation with the browser back button ---------- */
   const setScreen = useCallback((next: Screen, replace = false) => {
@@ -264,6 +267,7 @@ export default function ReturnsPage() {
     setSubmitError('');
     setCreated(null);
     setItemsNotice(null);
+    setRepeatExchange(false);
   };
 
   const runCheck = async (orderData: ReturnsOrder, normalizedMobile: string) => {
@@ -364,6 +368,14 @@ export default function ReturnsPage() {
         setOrder(null);
         setNotice({ title: 'محاولات كثيرة', text: `${check.limited}. بياناتك لم تُرفض، فقط انتظري قليلًا ثم أعيدي المحاولة.` });
         return;
+      }
+      // Bought with an exchange coupon: one more exchange, coupon only, 60 SAR fee.
+      if (check.ok && check.data.repeatExchange) {
+        setRepeatExchange(true);
+        const exchangeFeeQuote = check.data.repeatExchange.exchangeFeeQuote;
+        if (exchangeFeeQuote && found.returnFeeQuotes) {
+          setOrder({ ...found, returnFeeQuotes: { ...found.returnFeeQuotes, exchange: exchangeFeeQuote } });
+        }
       }
       // An open request comes first, whatever the order status now says
       // (sending one moves the order to "قيد الاسترجاع").
@@ -872,7 +884,7 @@ export default function ReturnsPage() {
         onPiece={updatePiece}
         mode={mode}
         onMode={setMode}
-        exchangeOrdersEnabled={exchangeOrdersEnabled}
+        exchangeOrdersEnabled={repeatExchange ? false : exchangeOrdersEnabled}
         money={money}
         manualReview={manualReview}
         notice={itemsNotice}

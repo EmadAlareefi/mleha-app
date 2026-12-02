@@ -46,6 +46,7 @@ export async function repriceRequest(id: string, db: Db = prisma): Promise<Store
     currency: request.currency,
     feeExchangeRate: request.feeExchangeRate,
     couponAmountOverride: request.couponAmountOverride,
+    repeatExchange: request.repeatExchange,
   });
   if (amounts.type !== request.type) {
     log.warn('Skipping reprice: request type does not match its pieces', {

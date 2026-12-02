@@ -13,7 +13,9 @@ import {
   getReturnWindowPolicy,
   getWindowExpiredProductIds,
 } from '@/lib/returns/policy';
-import { extractAppliedCouponCodes } from '@/app/lib/returns/exchange-order';
+import { resolveRepeatExchange } from '@/app/lib/returns/repeat-exchange';
+import { REPEAT_EXCHANGE_LIMIT_ERROR, REPEAT_EXCHANGE_LIMIT_MESSAGE } from '@/lib/returns/repeat-exchange';
+import { getReturnFeeQuoteForOrder } from '@/app/lib/returns/fee-quote';
 import { loadPieceRules, toPublicPieces } from '@/app/lib/returns/piece-context';
 import { isPhoneProofRequired, orderBelongsToPhone } from '@/app/lib/returns/customer-phone';
 import { isRateLimited } from '@/app/lib/returns/public-rate-limit';
@@ -123,18 +125,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Orders that already carry an exchange coupon (EX…) are the result of a
-    // previous exchange and cannot be returned or exchanged again.
-    const appliedCouponCodes = extractAppliedCouponCodes(order as any);
-    if (appliedCouponCodes.some((code) => code.toUpperCase().startsWith('EX'))) {
-      log.warn('Order already exchanged, blocking new return/exchange', {
+    // Orders bought with an exchange coupon (EX…) can be exchanged once more,
+    // coupon only, with the 60 SAR fee. A third exchange is refused.
+    const repeat = await resolveRepeatExchange(merchantId, order);
+    if (repeat.kind === 'blocked') {
+      log.warn('Order already exchanged twice, blocking new return/exchange', {
         merchantId,
         orderId,
       });
       return NextResponse.json({
-        error: 'هذا الطلب تم استبداله مسبقاً ولا يمكن إرجاعه أو استبداله مرة أخرى',
+        error: REPEAT_EXCHANGE_LIMIT_ERROR,
         errorCode: 'ORDER_ALREADY_EXCHANGED',
-        message: 'تم استخدام كوبون استبدال على هذا الطلب سابقاً، لذلك لا يمكن إنشاء طلب إرجاع أو استبدال جديد له.',
+        message: REPEAT_EXCHANGE_LIMIT_MESSAGE,
         canCreateNew: false,
       }, { status: 400 });
     }
@@ -152,7 +154,24 @@ export async function POST(request: NextRequest) {
         : NextResponse.json(blockBody, { status: 400 });
 
     // One Salla round-trip per product for categories, shared with the per-piece rules.
-    const pieceRules = await loadPieceRules(merchantId, order);
+    const pieceRules = await loadPieceRules(
+      merchantId,
+      order,
+      repeat.kind === 'repeat'
+        ? { repeatExchange: true, unitCreditByOrderItemId: repeat.unitCreditByOrderItemId }
+        : {},
+    );
+    // The form's estimate uses this quote for exchange pieces (60 instead of 40).
+    let repeatExchange: { exchangeFeeQuote: ReturnType<typeof getReturnFeeQuoteForOrder> | null } | null = null;
+    if (repeat.kind === 'repeat') {
+      let exchangeFeeQuote: ReturnType<typeof getReturnFeeQuoteForOrder> | null = null;
+      try {
+        exchangeFeeQuote = getReturnFeeQuoteForOrder(order, 'repeat_exchange');
+      } catch {
+        exchangeFeeQuote = null;
+      }
+      repeatExchange = { exchangeFeeQuote };
+    }
     const windowOverride = pieceRules.windowOverride;
     const deliveryDateResult = pieceRules.deliveryDateResult;
     if (!deliveryDateResult.date && !windowOverride) {
@@ -271,6 +290,7 @@ export async function POST(request: NextRequest) {
         returnWindowOverrideScope: pieceRules.windowOverrideScope,
         windowExpiredProductIds: windowOverride ? [] : Array.from(windowExpiredProductIds),
         pieces,
+        repeatExchange,
       });
     }
 
@@ -348,6 +368,7 @@ export async function POST(request: NextRequest) {
       returnWindowOverrideScope: pieceRules.windowOverrideScope,
       windowExpiredProductIds: windowOverride ? [] : Array.from(windowExpiredProductIds),
       pieces,
+      repeatExchange,
     });
 
   } catch (error) {
