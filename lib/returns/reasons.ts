@@ -22,16 +22,12 @@ export type ReturnReasonValue = (typeof RETURN_REASONS)[number]['value'];
 export const CUSTOMER_REASONS: Record<'exchange' | 'return', Array<{ value: ReturnReasonValue; label: string }>> = {
   exchange: [
     { value: 'size_issue', label: 'المقاس غير مناسب' },
-    { value: 'color_mismatch', label: 'اللون مختلف عن الصورة' },
-    { value: 'defective', label: 'عيب في القطعة' },
-    { value: 'late_delivery', label: 'وصلت متأخرة' },
+    { value: 'changed_mind', label: 'لم يناسبني' },
     { value: 'other', label: 'سبب آخر' },
   ],
   return: [
-    { value: 'changed_mind', label: 'لم يناسبني التصميم' },
     { value: 'size_issue', label: 'المقاس غير مناسب' },
-    { value: 'color_mismatch', label: 'اللون مختلف عن الصورة' },
-    { value: 'defective', label: 'عيب في القطعة' },
+    { value: 'changed_mind', label: 'لم يناسبني' },
     { value: 'other', label: 'سبب آخر' },
   ],
 };
