@@ -123,7 +123,9 @@ export const productionExchangeDeps: ExchangeFlowDeps = {
   async createCoupon(merchantId, amount, prefix, options) {
     const expiry = new Date(Date.now() + options.expiryDays * 24 * 60 * 60 * 1000);
     const result = await createSallaCoupon(merchantId, {
-      code: generateCouponCode(prefix),
+      // Salla's create-order coupon_code takes letters and digits only (422 on
+      // "EXO-…"), so the credit coupon carries no dash.
+      code: generateCouponCode(prefix).replace(/[^A-Z0-9]/gi, ''),
       type: 'fixed',
       // Salla adds VAT on top of a fixed coupon's face value.
       amount: toSallaCouponAmount(amount),
