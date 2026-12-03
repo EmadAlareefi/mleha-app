@@ -20,6 +20,7 @@ import {
   createExchangeOrderForRequest,
   EXCHANGE_PAYMENT_METHODS,
   priceExchangeCart,
+  sendExchangePaymentLink,
   type RequestedExchangeLine,
 } from '@/app/lib/returns/exchange-order-flow';
 import { planExchangeSettlement } from '@/lib/returns/exchange-settlement';
@@ -589,6 +590,19 @@ async function createReturnRequest(request: NextRequest) {
     // The return is stored; now the replacement order. A failure falls back to
     // the classic coupon and never undoes the return itself.
     const exchangeOrder = exchangeCart ? await createExchangeOrderForRequest(returnRequest.id) : null;
+    // A difference to pay: the link goes to the customer's WhatsApp (no redirect
+    // from the form); the payment-maintenance cron sends one reminder later.
+    let paymentLinkSent = false;
+    if (exchangeOrder?.ok && exchangeOrder.paymentUrl) {
+      const notification = await sendExchangePaymentLink(
+        { customerName: returnRequest.customerName, customerPhone: returnRequest.customerPhone },
+        { orderNumber: exchangeOrder.orderNumber, amountDue: exchangeOrder.amountDue, paymentUrl: exchangeOrder.paymentUrl },
+      );
+      paymentLinkSent = notification.sent;
+      if (!notification.sent) {
+        log.warn('Exchange payment link not sent on WhatsApp', { returnRequestId: returnRequest.id, reason: notification.reason });
+      }
+    }
 
     log.info('Return request created successfully', {
       returnRequestId: returnRequest.id,
@@ -624,6 +638,7 @@ async function createReturnRequest(request: NextRequest) {
                 amountDue: exchangeOrder.amountDue,
                 paymentUrl: exchangeOrder.paymentUrl,
                 leftover: exchangeOrder.leftover,
+                paymentLinkSent,
               }
             : { created: false, fellBackToCoupon: true }
           : null,

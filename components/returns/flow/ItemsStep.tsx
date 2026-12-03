@@ -1,356 +1,390 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CUSTOMER_REASONS } from '@/lib/returns/reasons';
 import type { PieceType } from '@/lib/returns/pieces';
-import { formatMoney, ProdRow, StepsBar, useReturnsShell } from './ui';
-import type { ExchangeMode, Money, PieceState, PieceView } from './model';
+import { AltSheet } from './AltSheet';
+import { SkuPicker, skuName } from './SkuPicker';
+import { ActionBar, Eyebrow, formatMoney, ProdRow, Thumb, useReturnsShell } from './ui';
+import { buildBarCalc, itemOptionValueIds, type ExchangeHow, type Money, type OrderItem, type PieceState, type PieceView } from './model';
+
+const TYPE_LABEL: Record<PieceType, string> = { exchange: 'استبدال', return: 'استرجاع' };
+const HOW_LABEL: Record<ExchangeHow, string> = { size: 'نفس الفستان', alt: 'فستان آخر', coupon: 'كوبون' };
+
+/** The exchange choice actually in force: coupon only while replacements are off. */
+export function effectiveHow(state: PieceState | undefined, replacementAllowed: boolean): ExchangeHow {
+  return replacementAllowed ? state?.how ?? 'size' : 'coupon';
+}
+
+/** First thing still missing on a selected piece, as the button text. */
+function pieceMissing(state: PieceState, replacementAllowed: boolean): string {
+  if (!state.reason) return 'اختاري السبب';
+  if (state.reason === 'other' && !state.other.trim()) return 'اكتبي السبب';
+  if (state.ribbonRemoved === undefined) return 'أجيبي عن سؤال شريط الحماية';
+  // Left out of the request (ribbon removed): nothing more to choose.
+  if (state.ribbonRemoved === true) return '';
+  if (state.type === 'exchange') {
+    const how = effectiveHow(state, replacementAllowed);
+    if (how === 'alt' && !state.alt) return 'اختاري الفستان البديل';
+    if ((how === 'size' || how === 'alt') && !state.pick) return 'اختاري المقاس';
+  }
+  return '';
+}
 
 interface ItemsStepProps {
   orderNumber: string;
+  merchantId: string;
+  items: OrderItem[];
   views: PieceView[];
   states: Record<string, PieceState>;
   onPiece: (key: string, next: Partial<PieceState>) => void;
-  mode: ExchangeMode;
-  onMode: (mode: ExchangeMode) => void;
-  /** null while loading the setting; false = coupons only. */
-  exchangeOrdersEnabled: boolean | null;
+  replacementAllowed: boolean;
   money: Money;
   manualReview: boolean;
   /** One-off message, e.g. after cancelling an earlier request. */
   notice?: string | null;
   feeError?: string;
-  onNext: () => void;
+  paymentMethods: Array<{ slug: string; label: string }>;
+  paymentMethod: string;
+  onPaymentMethod: (slug: string) => void;
+  submitting: boolean;
+  error: string;
+  onSubmit: () => void;
   onBack: () => void;
-}
-
-const TYPE_LABEL: Record<PieceType, string> = { exchange: 'استبدال', return: 'استرجاع' };
-
-export function pieceComplete(state: PieceState | undefined) {
-  return Boolean(state && state.ribbonRemoved === false && state.reason && (state.reason !== 'other' || state.other.trim()));
 }
 
 export function ItemsStep({
   orderNumber,
+  merchantId,
+  items,
   views,
   states,
   onPiece,
-  mode,
-  onMode,
-  exchangeOrdersEnabled,
+  replacementAllowed,
   money,
   manualReview,
   notice,
   feeError,
-  onNext,
+  paymentMethods,
+  paymentMethod,
+  onPaymentMethod,
+  submitting,
+  error,
+  onSubmit,
   onBack,
 }: ItemsStepProps) {
   const { openHelp } = useReturnsShell();
-  const [showErrors, setShowErrors] = useState(false);
+  const [altFor, setAltFor] = useState<string | null>(null);
+  const eligibleViews = views.filter((view) => view.piece.allowedTypes.length > 0);
+  const multi = views.length > 1;
 
-  const selected = views.filter((view) => states[view.key]?.selected);
-  const eligible = selected.filter((view) => states[view.key]?.ribbonRemoved !== true);
-  const none = selected.length === 0;
-  const allBad = !none && eligible.length === 0;
-  const { hasExchange, hasReturn } = money;
-  const mixed = hasExchange && hasReturn;
-  const canChooseMode = hasExchange && exchangeOrdersEnabled === true;
-  const replacing = canChooseMode && mode === 'order';
+  // One eligible piece: select it straight away (design v2).
+  useEffect(() => {
+    if (eligibleViews.length === 1 && !states[eligibleViews[0].key]) onPiece(eligibleViews[0].key, { selected: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eligibleViews.length]);
 
-  const countLabel = none
-    ? 'لم يتم تحديد أي قطعة بعد.'
-    : mixed
-      ? `${eligible.length} قطع محددة · استبدال واسترجاع`
-      : eligible.length > 1
-        ? `${eligible.length} قطع محددة ${hasExchange ? 'للاستبدال' : 'للاسترجاع'}`
-        : `قطعة واحدة ${hasExchange ? 'محددة للاستبدال' : 'للاسترجاع'}`;
+  const selected = views.filter((view) => states[view.key]?.selected && view.piece.allowedTypes.length > 0);
+  const usable = selected.filter((view) => states[view.key]?.ribbonRemoved !== true);
+  const calc = buildBarCalc(money);
+  const due = calc.pay > 0;
+  const needsMethod = due && paymentMethods.length > 1;
 
-  let cta: string;
-  let disabled = false;
-  if (none) {
-    cta = 'حددي قطعة للمتابعة';
-    disabled = true;
-  } else if (allBad) {
-    cta = 'لا توجد قطع مؤهلة للمتابعة';
-    disabled = true;
-  } else if (feeError) {
-    cta = 'تعذر حساب الرسوم';
-    disabled = true;
-  } else if (replacing) {
-    cta = 'متابعة لاختيار البديل';
-  } else {
-    cta = 'متابعة لمراجعة الطلب';
-  }
-
-  const next = () => {
-    if (eligible.some((view) => !pieceComplete(states[view.key]))) {
-      setShowErrors(true);
-      const first = eligible.find((view) => !pieceComplete(states[view.key]));
-      if (first) document.getElementById(`piece-${first.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      return;
+  const PAY_METHOD = 'اختاري طريقة الدفع';
+  let missing = '';
+  if (!selected.length) missing = 'حددي قطعة للمتابعة';
+  else {
+    for (const view of selected) {
+      missing = pieceMissing(states[view.key], replacementAllowed);
+      if (missing) break;
     }
-    onNext();
-  };
-
-  const exchangeNames = eligible.filter((view) => states[view.key]?.type === 'exchange').length;
-
-  return (
-    <div className="pad">
-      <h1>الاستبدال والاسترجاع</h1>
-      <p className="lead">اختاري القطع وحددي طلبك لكل قطعة.</p>
-      <StepsBar on={1} />
-      {notice && (
-        <div className="banner neutral" role="status">
-          <b>تم الإلغاء</b>
-          <p>{notice}</p>
-        </div>
-      )}
-      {manualReview && (
-        <div className="banner">
-          <b>تعذر التحقق من الطلب تلقائيًا</b>
-          <p>يمكنك متابعة تقديم الطلب وسيراجعه فريق خدمة العملاء يدويًا.</p>
-        </div>
-      )}
-      <div className="sect">منتجات طلبك · {views.length === 1 ? 'قطعة واحدة' : views.length === 2 ? 'قطعتان' : `${views.length} قطع`}</div>
-      <div className="tiny" style={{ margin: '4px 0 12px' }}>
-        طلب رقم {orderNumber}
-      </div>
-
-      {views.length === 0 && (
-        <div className="card">
-          <p className="lead" style={{ margin: 0 }}>
-            لا توجد منتجات في هذا الطلب.
-          </p>
-        </div>
-      )}
-
-      {views.map((view) => (
-        <PieceCard
-          key={view.key}
-          view={view}
-          state={states[view.key]}
-          currency={money.currency}
-          showErrors={showErrors}
-          onChange={(next) => onPiece(view.key, next)}
-        />
-      ))}
-
-      {!none && !allBad && hasExchange && (
-        <>
-          {canChooseMode && (
-            <>
-              <div className="sect">كيف تفضلين الاستبدال؟</div>
-              <button type="button" className={`opt ${mode === 'order' ? 'on' : ''}`} onClick={() => onMode('order')} style={{ marginTop: 8 }}>
-                <div>
-                  <b>اختيار البديل الآن</b>
-                  <span>اختاري قطعة جديدة في الخطوة التالية.</span>
-                </div>
-                <span className="dot" />
-              </button>
-              <button type="button" className={`opt ${mode === 'coupon' ? 'on' : ''}`} onClick={() => onMode('coupon')}>
-                <div>
-                  <b>كوبون لاستخدامه لاحقًا</b>
-                  <span>يصلك على واتساب بعد فحص القطعة.</span>
-                </div>
-                <span className="dot" />
-              </button>
-            </>
-          )}
-          <Preview money={money} replacing={replacing} />
-          {!replacing && (
-            <div className="banner neutral">
-              <p>يُرسل الكوبون عبر واتساب بعد فحص القطعة وقبولها.</p>
-            </div>
-          )}
-          {mixed && replacing && (
-            <div className="tiny" style={{ marginBottom: 8 }}>
-              اختيار البديل مطلوب {exchangeNames > 1 ? 'لقطع' : 'لقطعة'} الاستبدال فقط.
-            </div>
-          )}
-        </>
-      )}
-      {!none && !allBad && !hasExchange && hasReturn && <Preview money={money} replacing={false} />}
-
-      {feeError && (
-        <div className="banner">
-          <p>{feeError}</p>
-        </div>
-      )}
-
-      <div className="tiny" style={{ margin: '8px 0' }}>
-        {countLabel}
-      </div>
-      <button type="button" className="btn" disabled={disabled} onClick={next}>
-        {cta}
-      </button>
-      {allBad && (
-        <button type="button" className="btn ghost" onClick={openHelp}>
-          التواصل مع خدمة العملاء
-        </button>
-      )}
-      <button type="button" className="link" onClick={onBack}>
-        الرجوع إلى البحث عن الطلب
-      </button>
-    </div>
-  );
-}
-
-function Preview({ money, replacing }: { money: Money; replacing: boolean }) {
-  const { split, hasExchange, hasReturn, currency } = money;
-  const fee = formatMoney(split.processingFee, currency);
-  // Same parts as the review screen, so the two never seem to disagree.
-  const plusShipping = split.originalShipping > 0 ? `يشمل شحن الطلب الأصلي ${formatMoney(split.originalShipping, currency)}، ` : '';
-  let main: string;
-  let sub: string;
-  if (hasExchange && hasReturn) {
-    main = replacing
-      ? `رصيد الاستبدال: ${formatMoney(split.couponAmount, currency)} · المسترد: ${formatMoney(split.refundAmount, currency)}`
-      : `رصيد الكوبون: ${formatMoney(split.couponAmount, currency)} · المسترد: ${formatMoney(split.refundAmount, currency)}`;
-    sub = `رسوم الشحن ${fee} تُخصم مرة واحدة من المبلغ المسترد. يتحدد المبلغ النهائي بعد فحص القطعة.`;
-  } else if (hasExchange) {
-    main = `${replacing ? 'رصيد الاستبدال' : 'رصيد الكوبون'}: ${formatMoney(split.couponAmount, currency)}`;
-    sub = `${plusShipping}بعد خصم رسوم الشحن ${fee}`;
-  } else {
-    main = `المبلغ المتوقع للاسترداد: ${formatMoney(split.refundAmount, currency)}`;
-    sub = `${plusShipping}بعد خصم رسوم الشحن ${fee}. يتحدد المبلغ النهائي بعد فحص القطعة.`;
+    if (!missing && !usable.length) missing = 'لا توجد قطع مؤهلة للمتابعة';
+    if (!missing && feeError) missing = 'تعذر حساب الرسوم';
+    if (!missing && needsMethod && !paymentMethod) missing = PAY_METHOD;
   }
+  const ready = !missing;
+  const cta = submitting ? 'جارٍ الإرسال...' : missing || (due ? `إرسال الطلب ودفع ${formatMoney(calc.pay, money.currency)}` : 'إرسال الطلب');
+
+  const altView = altFor ? views.find((view) => view.key === altFor) : null;
+
   return (
     <>
-      <div className="credit">{main}</div>
-      <div className="tiny" style={{ margin: '-6px 0 10px' }}>
-        {sub}
+      <div className="pad">
+        <Eyebrow orderNumber={orderNumber} />
+        {multi && (
+          <p className="lead" style={{ marginTop: -6 }}>
+            اختاري القطع التي تريدين إرجاعها أو استبدالها.
+          </p>
+        )}
+        {notice && (
+          <div className="banner" role="status">
+            <b>تم الإلغاء</b>
+            <p>{notice}</p>
+          </div>
+        )}
+        {manualReview && (
+          <div className="banner">
+            <b>تعذر التحقق من الطلب تلقائيًا</b>
+            <p>يمكنك متابعة تقديم الطلب وسيراجعه فريق خدمة العملاء يدويًا.</p>
+          </div>
+        )}
+        {views.length === 0 && (
+          <div className="card">
+            <p className="lead" style={{ margin: 0 }}>
+              لا توجد منتجات في هذا الطلب.
+            </p>
+          </div>
+        )}
+
+        {views.map((view) => (
+          <PieceCard
+            key={view.key}
+            view={view}
+            item={items.find((item) => String(item.id) === view.piece.orderItemId)}
+            state={states[view.key]}
+            multi={multi}
+            merchantId={merchantId}
+            currency={money.currency}
+            replacementAllowed={replacementAllowed}
+            onChange={(next) => onPiece(view.key, next)}
+            onOpenAlt={() => setAltFor(view.key)}
+          />
+        ))}
+
+        {feeError && (
+          <div className="banner err">
+            <p>{feeError}</p>
+          </div>
+        )}
+        {error && (
+          <div className="banner err" role="alert">
+            <b>لم يتم إرسال الطلب</b>
+            <p>{error}</p>
+          </div>
+        )}
+        {selected.length > 0 && !usable.length && (
+          <button type="button" className="btn ghost" onClick={openHelp}>
+            التواصل مع خدمة العملاء
+          </button>
+        )}
+        <div className="center">
+          <button type="button" className="link" onClick={onBack}>
+            الرجوع إلى البحث عن الطلب
+          </button>
+        </div>
       </div>
+
+      <ActionBar
+        rows={calc.rows}
+        label={calc.label}
+        sub={calc.sub}
+        amount={calc.amount}
+        showTotal={ready || missing === PAY_METHOD}
+        currency={money.currency}
+        cta={cta}
+        disabled={!ready}
+        busy={submitting}
+        onSubmit={onSubmit}
+        legal={due ? 'يصلك رابط دفع الفرق على واتساب بعد الإرسال' : 'بإرسالك الطلب توافقين على شروط الإرجاع والاستبدال'}
+        extra={
+          needsMethod ? (
+            <>
+              <div className="f">طريقة دفع الفرق</div>
+              <div className="chips">
+                {paymentMethods.map((method) => (
+                  <button key={method.slug} type="button" className={paymentMethod === method.slug ? 'on' : ''} onClick={() => onPaymentMethod(method.slug)}>
+                    {method.label}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : null
+        }
+      />
+
+      {altView && (
+        <AltSheet
+          merchantId={merchantId}
+          currency={money.currency}
+          excludeProductId={altView.piece.productId}
+          onClose={() => setAltFor(null)}
+          onPick={(product) => {
+            onPiece(altView.key, { alt: product, pick: undefined });
+            setAltFor(null);
+          }}
+        />
+      )}
     </>
   );
 }
 
 function PieceCard({
   view,
+  item,
   state,
+  multi,
+  merchantId,
   currency,
-  showErrors,
+  replacementAllowed,
   onChange,
+  onOpenAlt,
 }: {
   view: PieceView;
+  item: OrderItem | undefined;
   state: PieceState | undefined;
+  multi: boolean;
+  merchantId: string;
   currency: string;
-  showErrors: boolean;
+  replacementAllowed: boolean;
   onChange: (next: Partial<PieceState>) => void;
+  onOpenAlt: () => void;
 }) {
   const { piece } = view;
   const blocked = piece.allowedTypes.length === 0;
   const on = Boolean(state?.selected) && !blocked;
   const type = state?.type ?? piece.allowedTypes[0] ?? 'exchange';
-  const reasons = CUSTOMER_REASONS[type];
   const reason = state?.reason ?? '';
   const limit = piece.exchangeOnlyReason || piece.returnOnlyReason;
+  const how = effectiveHow(state, replacementAllowed);
+
+  const prod = (
+    <ProdRow name={view.name} imageUrl={view.imageUrl} details={view.details} price={view.price} listPrice={view.listPrice} currency={currency}>
+      {blocked && <span className="pill warn">{piece.blockedReason || 'غير قابلة للإرجاع أو الاستبدال'}</span>}
+    </ProdRow>
+  );
+  if (blocked) return <div className="card off">{prod}</div>;
+
+  const head = multi ? (
+    <button type="button" className="pick" aria-pressed={on} onClick={() => onChange({ selected: !on })}>
+      <span className={`chk ${on ? 'on' : ''}`}>{on ? '✓' : ''}</span>
+      {prod}
+    </button>
+  ) : (
+    prod
+  );
+  if (!on || !state) return <div className="card">{head}</div>;
+
+  const pickFrom = (productId: string, name: string, imageUrl: string | null) => ({
+    productId,
+    name,
+    imageUrl,
+  });
 
   return (
-    <div id={`piece-${view.key}`} className={`card ${on ? 'sel' : ''} ${blocked ? 'off' : ''}`}>
-      <div className="head">
-        <span className={`badge ${on ? 'on' : ''}`}>{blocked ? 'غير مؤهلة' : on ? 'محددة' : 'غير محددة'}</span>
-        <button
-          type="button"
-          className="chk"
-          disabled={blocked}
-          aria-pressed={on}
-          onClick={() => onChange({ selected: !on, ...(on ? { ribbonRemoved: undefined } : {}) })}
-        >
-          <span>{on ? 'القطعة المراد استبدالها أو استرجاعها' : 'حددي القطعة للاستبدال أو الاسترجاع'}</span>
-          <span className={`box ${on ? 'on' : ''}`}>{on ? '✓' : ''}</span>
+    <div id={`piece-${view.key}`} className="card sel">
+      {head}
+      <div className="hr" />
+      <div className="seg">
+        {(['exchange', 'return'] as PieceType[]).map((value) => (
+          <button
+            key={value}
+            type="button"
+            className={type === value ? 'on' : ''}
+            disabled={!piece.allowedTypes.includes(value)}
+            onClick={() => onChange({ type: value, reason: '', other: '' })}
+          >
+            {TYPE_LABEL[value]}
+          </button>
+        ))}
+      </div>
+      {limit && <div className="note">{limit}</div>}
+
+      <label className="f">اختاري السبب</label>
+      <div className="chips">
+        {CUSTOMER_REASONS[type].map((option) => (
+          <button key={option.value} type="button" className={reason === option.value ? 'on' : ''} onClick={() => onChange({ reason: option.value })}>
+            {option.label}
+          </button>
+        ))}
+      </div>
+      {reason === 'other' && (
+        <textarea
+          className="inp"
+          placeholder="اكتبي السبب باختصار"
+          value={state.other}
+          maxLength={500}
+          aria-label="السبب"
+          onChange={(event) => onChange({ other: event.target.value })}
+        />
+      )}
+
+      <label className="f">هل أزلتِ شريط الحماية من الفستان؟</label>
+      <div className="yn" role="radiogroup">
+        <button type="button" role="radio" aria-checked={state.ribbonRemoved === false} className={state.ribbonRemoved === false ? 'on' : ''} onClick={() => onChange({ ribbonRemoved: false })}>
+          لا، لم أزله
+        </button>
+        <button type="button" role="radio" aria-checked={state.ribbonRemoved === true} className={state.ribbonRemoved === true ? 'on' : ''} onClick={() => onChange({ ribbonRemoved: true })}>
+          نعم، أزلته
         </button>
       </div>
-      <ProdRow name={view.name} imageUrl={view.imageUrl} details={view.details} price={view.price} listPrice={view.listPrice} currency={currency} />
-      {blocked && <div className="warn">{piece.blockedReason || 'هذه القطعة غير قابلة للإرجاع أو الاستبدال.'}</div>}
+      {state.ribbonRemoved === true ? (
+        <div className="note warn">لا يُقبل الاستبدال أو الاسترجاع بعد إزالة شريط الحماية، لذلك لن تُضاف هذه القطعة للطلب.</div>
+      ) : (
+        <div className="note">لا يُقبل الاستبدال أو الاسترجاع في حال إزالة شريط الحماية.</div>
+      )}
 
-      {on && state && (
+      {type === 'exchange' && state.ribbonRemoved !== true && (
         <>
-          <div className="hr" />
-          <div className="sect" style={{ fontSize: 14.5 }}>
-            ماذا تودين أن تفعلي؟
-          </div>
-          <div className="seg">
-            {(['exchange', 'return'] as PieceType[]).map((value) => (
-              <button
-                key={value}
-                type="button"
-                className={type === value ? 'on' : ''}
-                disabled={!piece.allowedTypes.includes(value)}
-                onClick={() => onChange({ type: value, reason: '', other: '' })}
-              >
-                {TYPE_LABEL[value]}
-              </button>
-            ))}
-          </div>
-          {limit && <div className="warn" style={{ marginTop: -6 }}>{limit}</div>}
-
-          <label className="f" htmlFor={`reason-${view.key}`}>
-            سبب {type === 'exchange' ? 'الاستبدال' : 'الاسترجاع'}
-          </label>
-          <select
-            id={`reason-${view.key}`}
-            className={`inp ${showErrors && !reason ? 'err' : ''}`}
-            value={reason}
-            onChange={(event) => onChange({ reason: event.target.value })}
-          >
-            <option value="">اختاري السبب</option>
-            {reasons.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-          {showErrors && !reason && <div className="err-t">اختاري السبب للمتابعة.</div>}
-          {reason === 'other' && (
+          {replacementAllowed && (
             <>
-              <label className="f" style={{ marginTop: 12 }} htmlFor={`other-${view.key}`}>
-                وضحي السبب
-              </label>
-              <textarea
-                id={`other-${view.key}`}
-                className={`inp ${showErrors && !state.other.trim() ? 'err' : ''}`}
-                placeholder="المقاس أضيق من المتوقع عند الخصر."
-                value={state.other}
-                maxLength={500}
-                onChange={(event) => onChange({ other: event.target.value })}
-              />
-              {showErrors && !state.other.trim() ? (
-                <div className="err-t">اكتبي سبب {type === 'exchange' ? 'الاستبدال' : 'الاسترجاع'} للمتابعة.</div>
-              ) : (
-                <div className="tiny">يمكنك كتابة التفاصيل التي تساعدنا على فهم طلبك.</div>
-              )}
+              <label className="f">الاستبدال بـ</label>
+              <div className="seg" style={{ marginTop: 0 }}>
+                {(['size', 'alt', 'coupon'] as ExchangeHow[]).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={how === value ? 'on' : ''}
+                    onClick={() => how !== value && onChange({ how: value, pick: undefined, alt: value === 'alt' ? state.alt : undefined })}
+                  >
+                    {HOW_LABEL[value]}
+                  </button>
+                ))}
+              </div>
             </>
           )}
-
-          <div className="f" style={{ marginTop: 12 }}>
-            هل أزلتِ شريط الحماية من الفستان؟
-          </div>
-          <div className="yn" role="radiogroup">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={state.ribbonRemoved === false}
-              className={state.ribbonRemoved === false ? 'on' : ''}
-              onClick={() => onChange({ ribbonRemoved: false })}
-            >
-              <span className="dot" />
-              لا، لم أزله
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={state.ribbonRemoved === true}
-              className={state.ribbonRemoved === true ? 'on' : ''}
-              onClick={() => onChange({ ribbonRemoved: true })}
-            >
-              <span className="dot" />
-              نعم
-            </button>
-          </div>
-          {showErrors && state.ribbonRemoved === undefined && <div className="err-t">أجيبي عن سؤال شريط الحماية.</div>}
-          <div className="warn">لا يُقبل الاستبدال أو الاسترجاع في حال إزالة شريط الحماية.</div>
-          {state.ribbonRemoved === true && (
-            <div className="warn">لا يمكن متابعة الطلب لهذه القطعة بعد إزالة شريط الحماية. يمكنك إلغاء تحديدها واختيار قطعة مؤهلة.</div>
+          {how === 'size' && (
+            <SkuPicker
+              merchantId={merchantId}
+              productId={piece.productId}
+              chosenSkuId={state.pick?.sku.id}
+              currentValueIds={itemOptionValueIds(item)}
+              onPick={(product, sku) =>
+                onChange({ pick: { ...pickFrom(product.id, product.name, product.imageUrl ?? view.imageUrl), sku, variantName: skuName(product, sku) } })
+              }
+            />
+          )}
+          {how === 'alt' &&
+            (state.alt ? (
+              <>
+                <div className="altpick">
+                  <Thumb src={state.alt.imageUrl} alt={state.alt.name} />
+                  <div>
+                    <b>{state.alt.name}</b>
+                    <span className="tiny">{formatMoney(state.pick?.sku.price ?? state.alt.price, state.alt.currency || currency)}</span>
+                  </div>
+                  <button type="button" className="link" onClick={onOpenAlt}>
+                    تغيير
+                  </button>
+                </div>
+                <SkuPicker
+                  merchantId={merchantId}
+                  productId={state.alt.id}
+                  label="المقاس"
+                  chosenSkuId={state.pick?.sku.id}
+                  onPick={(product, sku) =>
+                    onChange({ pick: { ...pickFrom(product.id, product.name, product.imageUrl), sku, variantName: skuName(product, sku) } })
+                  }
+                />
+              </>
+            ) : (
+              <button type="button" className="btn ghost" style={{ marginTop: 14 }} onClick={onOpenAlt}>
+                اختيار الفستان
+              </button>
+            ))}
+          {how === 'coupon' && (
+            <div className="banner" style={{ margin: '14px 0 0' }}>
+              يصلك كوبون بقيمة القطعة على واتساب بعد فحصها، لتستخدميه لاحقًا.
+            </div>
           )}
         </>
       )}

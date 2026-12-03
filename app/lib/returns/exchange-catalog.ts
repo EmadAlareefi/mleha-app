@@ -195,3 +195,25 @@ export async function getExchangeProduct(merchantId: string, productId: string, 
   };
   return options.fresh ? load() : cached(`product:${merchantId}:${id}`, load);
 }
+
+export interface CatalogCategory {
+  id: string;
+  name: string;
+}
+
+/**
+ * Store categories for the replacement picker's chips: visible top-level
+ * categories, minus the one-riyal offer and RETURNS_EXCHANGE_EXCLUDED_CATEGORIES.
+ */
+export async function listExchangeCategories(merchantId: string): Promise<CatalogCategory[]> {
+  return cached(`categories:${merchantId}`, async () => {
+    const body = await sallaMakeRequest<any>(merchantId, '/categories?per_page=100', { throwOnError: true });
+    const rows: any[] = Array.isArray(body?.data) ? body.data : [];
+    const excluded = excludedCategoryNames();
+    return rows
+      .filter((raw) => raw?.id && raw?.name && !['hidden', 'inactive'].includes(String(raw?.status || 'active')))
+      .filter((raw) => !isOneRiyalOfferCategory(raw.name) && !excluded.has(normalizeCategoryName(raw.name) || ''))
+      .map((raw) => ({ id: String(raw.id), name: String(raw.name).trim() }))
+      .slice(0, 30);
+  });
+}

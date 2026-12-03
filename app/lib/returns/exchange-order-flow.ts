@@ -250,6 +250,28 @@ export async function priceExchangeCart(
 // ---------------------------------------------------------------------------
 // 2. Create the order for a stored request
 // ---------------------------------------------------------------------------
+/**
+ * WhatsApps the replacement order's payment link (Zoko exchange_payment_pending).
+ * Never throws: a failed message must not undo the order; the cron reminds later.
+ */
+export async function sendExchangePaymentLink(
+  request: { customerName?: string | null; customerPhone?: string | null },
+  created: { orderNumber: string; amountDue: number; paymentUrl: string },
+  deps: Pick<ExchangeFlowDeps, 'notify'> = productionExchangeDeps,
+): Promise<{ sent: boolean; reason?: string }> {
+  try {
+    const status = await deps.notify('ZOKO_TPL_EXCHANGE_PAYMENT_PENDING', request.customerPhone ?? null, [
+      request.customerName || 'عميلنا العزيز',
+      created.orderNumber,
+      `${created.amountDue.toFixed(2)} ر.س`,
+      created.paymentUrl,
+    ]);
+    return status === 'skipped' ? { sent: false, reason: 'template_or_phone_missing' } : { sent: true };
+  } catch (error) {
+    return { sent: false, reason: error instanceof Error ? error.message : 'failed' };
+  }
+}
+
 export type CreateExchangeOrderResult =
   | { ok: true; paymentUrl: string | null; orderNumber: string; amountDue: number; leftover: number }
   | { ok: false; error: string; fellBackToCoupon: boolean };
@@ -1033,17 +1055,7 @@ export async function createStaffReplacementOrder(
 
       let notification: { sent: boolean; reason?: string } = { sent: false, reason: 'not_requested' };
       if (created.paymentUrl && input.notifyCustomer !== false) {
-        try {
-          const status = await deps.notify('ZOKO_TPL_EXCHANGE_PAYMENT_PENDING', request.customerPhone, [
-            request.customerName || 'عميلنا العزيز',
-            created.orderNumber,
-            `${created.amountDue.toFixed(2)} ر.س`,
-            created.paymentUrl,
-          ]);
-          notification = status === 'skipped' ? { sent: false, reason: 'template_or_phone_missing' } : { sent: true };
-        } catch (error) {
-          notification = { sent: false, reason: error instanceof Error ? error.message : 'failed' };
-        }
+        notification = await sendExchangePaymentLink(request, { ...created, paymentUrl: created.paymentUrl }, deps);
       }
 
       // Fully covered: the order was held at creation; the return may already have passed.

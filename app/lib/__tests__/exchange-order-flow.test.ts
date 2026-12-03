@@ -10,6 +10,7 @@ import {
   reconcileExchangeHolds,
   releaseExchangeOrderHold,
   runExchangePaymentMaintenance,
+  sendExchangePaymentLink,
   syncFailedExchangePieceFlag,
   type ExchangeFlowDeps,
 } from '../returns/exchange-order-flow';
@@ -596,4 +597,22 @@ test('a fully covered replacement built after the return passed inspection goes 
   }
   // Held at creation (pending payment → hold), then released to "طلب جديد".
   assert.deepEqual(calls.status.map((call) => call[2]), [Number(HOLD), Number(NEW_ORDER)]);
+});
+
+test('customer submit: the payment link goes out on WhatsApp, a Zoko failure is reported not thrown', async () => {
+  const sent: unknown[] = [];
+  const ok = await sendExchangePaymentLink(
+    { customerName: null, customerPhone: '+966500000000' },
+    { orderNumber: '297842943', amountDue: 40, paymentUrl: 'https://mtjr.at/pay' },
+    { notify: async (...args: unknown[]) => void sent.push(args) } as any,
+  );
+  assert.deepEqual(ok, { sent: true });
+  assert.deepEqual(sent[0], ['ZOKO_TPL_EXCHANGE_PAYMENT_PENDING', '+966500000000', ['عميلنا العزيز', '297842943', '40.00 ر.س', 'https://mtjr.at/pay']]);
+
+  const failed = await sendExchangePaymentLink(
+    { customerName: 'عميلة', customerPhone: '+966500000000' },
+    { orderNumber: '1', amountDue: 1, paymentUrl: 'u' },
+    { notify: async () => { throw new Error('zoko down'); } } as any,
+  );
+  assert.deepEqual(failed, { sent: false, reason: 'zoko down' });
 });

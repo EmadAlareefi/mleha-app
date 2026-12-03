@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 export const STORE_URL = 'https://mleha.com/ar';
 const SUPPORT_WHATSAPP = '966531349631';
@@ -41,17 +41,6 @@ export function ReturnsShell({ children }: { children: ReactNode }) {
     return () => clearTimeout(timer);
   }, [toastText]);
 
-  useEffect(() => {
-    if (!helpOpen) return;
-    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && setHelpOpen(false);
-    document.addEventListener('keydown', onKey);
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = '';
-    };
-  }, [helpOpen]);
-
   const openHelp = useCallback(() => setHelpOpen(true), []);
   const value = useMemo(() => ({ openHelp, toast: setToastText, setOrderNumber }), [openHelp]);
 
@@ -61,8 +50,8 @@ export function ReturnsShell({ children }: { children: ReactNode }) {
         <header className="topbar">
           <div className="topbar-in">
             <a className="logo" href="/returns" aria-label="مليحة">
-              <span className="ar">مليحة</span>
-              <span className="en">Mleha</span>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/returns/mleha-logo.svg" alt="مليحة" width={85} height={46} />
             </a>
             <button type="button" className="help" onClick={openHelp}>
               مساعدة
@@ -72,24 +61,14 @@ export function ReturnsShell({ children }: { children: ReactNode }) {
         <main className="screen">{children}</main>
 
         {helpOpen && (
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="rf-help-title"
-            onClick={(event) => event.target === event.currentTarget && setHelpOpen(false)}
-          >
-            <div className="sheet">
-              <button type="button" className="x" aria-label="إغلاق" onClick={() => setHelpOpen(false)}>
-                ✕
-              </button>
-              <h2 id="rf-help-title">نحن هنا لمساعدتك</h2>
-              <p>تواصلي مع خدمة العملاء عبر واتساب.</p>
-              <a className="btn wa" href={whatsappLink(orderNumber)} target="_blank" rel="noopener noreferrer">
-                التواصل عبر واتساب
-              </a>
+          <Sheet title="نحن هنا لمساعدتك" onClose={() => setHelpOpen(false)}>
+            <div className="tiny" style={{ marginBottom: 6 }}>
+              تواصلي مع خدمة العملاء وسنرد عليك بأسرع وقت.
             </div>
-          </div>
+            <a className="btn wa" href={whatsappLink(orderNumber)} target="_blank" rel="noopener noreferrer">
+              التواصل عبر واتساب
+            </a>
+          </Sheet>
         )}
         {toastText && (
           <div className="toast" role="status">
@@ -103,11 +82,175 @@ export function ReturnsShell({ children }: { children: ReactNode }) {
 
 /* ---------------- building blocks ---------------- */
 
-export function StepsBar({ on }: { on: 1 | 2 }) {
+/** Bottom sheet (centred dialog on wide screens): ✕, Esc and backdrop close it. */
+export function Sheet({ title, onClose, children, lead }: { title: string; onClose: () => void; children: ReactNode; lead?: ReactNode }) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && close.current();
+    document.addEventListener('keydown', onKey);
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = previous;
+    };
+  }, []);
   return (
-    <div className="steps">
-      <div className={on === 1 ? 'on' : ''}>١ تفاصيل الطلب</div>
-      <div className={on === 2 ? 'on' : ''}>٢ المراجعة والإرسال</div>
+    <div className="modal" role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="sheet">
+        <button type="button" className="x" aria-label="إغلاق" onClick={onClose}>
+          ✕
+        </button>
+        <h2>{title}</h2>
+        {lead ? <p className="lead">{lead}</p> : null}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function Eyebrow({ orderNumber, label = 'طلب رقم' }: { orderNumber: string; label?: string }) {
+  return (
+    <div className="eyebrow">
+      <span>{label}</span>
+      <b>{orderNumber}</b>
+    </div>
+  );
+}
+
+export interface BarRow {
+  label: string;
+  /** Signed amount: '+' adds to what the customer gets, '−' takes from it. */
+  sign: '+' | '−';
+  value: number;
+  /** Struck-through amount before Mleha's share (shown only when higher). */
+  was?: number;
+  /** Small lines under the label, e.g. the per-shipment breakdown. */
+  breakdown?: string[];
+  note?: string;
+}
+
+/** Animates a number from its last value to `to`. */
+function useTween(to: number) {
+  const [shown, setShown] = useState(to);
+  const from = useRef(to);
+  useEffect(() => {
+    const start = from.current;
+    from.current = to;
+    if (start === to || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setShown(to);
+      return;
+    }
+    const t0 = performance.now();
+    let frame = 0;
+    const step = (t: number) => {
+      const p = Math.min(1, (t - t0) / 520);
+      const eased = 1 - Math.pow(1 - p, 4);
+      setShown(start + (to - start) * eased);
+      if (p < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [to]);
+  return shown;
+}
+
+/** Sticky bottom bar: collapsible calculation, animated total and the main button. */
+export function ActionBar({
+  rows,
+  label,
+  sub,
+  amount,
+  showTotal,
+  currency,
+  cta,
+  disabled,
+  busy,
+  onSubmit,
+  legal,
+  extra,
+}: {
+  rows: BarRow[];
+  label: string;
+  /** Under the label, e.g. "بعد الشحن"; the open/close hint is added. */
+  sub?: string;
+  amount: number;
+  /** Show the calculation (only once the choices are complete). */
+  showTotal: boolean;
+  currency?: string;
+  cta: ReactNode;
+  disabled?: boolean;
+  busy?: boolean;
+  onSubmit: () => void;
+  legal?: string;
+  extra?: ReactNode;
+}) {
+  const [open, setOpen] = useState(true);
+  const shown = useTween(amount);
+  const code = currency?.trim().toUpperCase() || 'SAR';
+  const unit = code === 'SAR' ? 'ر.س' : code;
+  const num = (sign: string, value: number) => (
+    <>
+      <bdi dir="ltr">
+        {sign}
+        {value.toFixed(2)}
+      </bdi>{' '}
+      {unit}
+    </>
+  );
+  return (
+    <div className="bar">
+      <div className="in">
+        <div className={`tot ${showTotal ? 'show' : ''}`} aria-hidden={!showTotal}>
+          <div className="tot-in">
+            <div className={`calc-rows ${open ? 'open' : ''}`}>
+              <div>
+                <ul>
+                  {rows.map((row, index) => (
+                    <li key={row.label} style={{ ['--i' as string]: index }}>
+                      <span>
+                        {row.label}
+                        {row.breakdown?.length ? (
+                          <span className="bd">
+                            {row.breakdown.map((line) => (
+                              <em key={line}>{line}</em>
+                            ))}
+                          </span>
+                        ) : null}
+                      </span>
+                      <b>
+                        {row.was !== undefined && row.was - row.value >= 0.01 ? <s className="was">{num(row.sign, row.was)}</s> : null}
+                        <span>{num(row.sign, row.value)}</span>
+                      </b>
+                      {row.note ? <small className="note">{row.note}</small> : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+            <button type="button" className={`sum ${open ? 'open' : ''}`} aria-expanded={open} onClick={() => setOpen(!open)} tabIndex={showTotal ? 0 : -1}>
+              <div className="l">
+                <span>{label}</span>
+                <small>
+                  {sub ? `${sub} · ` : ''}
+                  {open ? 'إخفاء الحساب' : 'عرض الحساب'}
+                </small>
+              </div>
+              <div className="v">
+                <span className="num">{amount > 0 || shown > 0.005 ? formatMoney(shown, currency) : ''}</span>
+                <i />
+              </div>
+            </button>
+          </div>
+        </div>
+        {extra ? <div className="extra">{extra}</div> : null}
+        <button type="button" className="btn" disabled={disabled || busy} onClick={onSubmit}>
+          {busy && <span className="spin" />}
+          {cta}
+        </button>
+        {legal ? <div className="legal">{legal}</div> : null}
+      </div>
     </div>
   );
 }
@@ -150,51 +293,6 @@ export function ProdRow({
         {discounted ? <div className="tiny">المبلغ المدفوع بعد الخصم</div> : null}
         {children}
       </div>
-    </div>
-  );
-}
-
-export interface CalcRow {
-  label: string;
-  value: number;
-  minus?: boolean;
-  sub?: string;
-  strong?: boolean;
-}
-
-export interface Calc {
-  rows: CalcRow[];
-  totalLabel: string;
-  totalValue: number;
-  due?: boolean;
-  note?: string;
-}
-
-export function CalcBox({ calc, title = 'الحساب', currency }: { calc: Calc; title?: string; currency?: string }) {
-  return (
-    <div className="card calc">
-      <div className="ttl">{title}</div>
-      {calc.rows.map((row) => (
-        <div key={row.label} className={`crow ${row.strong ? 'strong' : ''}`}>
-          <span>
-            {row.label}
-            {row.sub ? <small>{row.sub}</small> : null}
-          </span>
-          <span className="v">
-            {row.minus ? '−' : ''}
-            {formatMoney(row.value, currency)}
-          </span>
-        </div>
-      ))}
-      <div className={`ctot ${calc.due ? 'due' : ''}`}>
-        <span>{calc.totalLabel}</span>
-        <span className="v">{formatMoney(calc.totalValue, currency)}</span>
-      </div>
-      {calc.note ? (
-        <div className="tiny" style={{ marginTop: 8 }}>
-          {calc.note}
-        </div>
-      ) : null}
     </div>
   );
 }

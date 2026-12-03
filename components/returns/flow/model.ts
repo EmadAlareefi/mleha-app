@@ -1,4 +1,4 @@
-import { buildReturnFeeQuote, getOriginalShippingFee, type ReturnFeeQuote } from '@/lib/returns/fees';
+import { buildReturnFeeQuote, getOriginalShippingFee, RETURN_SHIPMENT_LEG_FEE, type ReturnFeeQuote } from '@/lib/returns/fees';
 import { getItemAttributes } from '@/lib/returns/item-attributes';
 import { getOrderItemUnitListPrice, getOrderItemUnitPrice } from '@/lib/returns/item-price';
 import { pieceKey, type PieceType } from '@/lib/returns/pieces';
@@ -7,7 +7,8 @@ import { planExchangeSettlement, type ExchangeSettlement } from '@/lib/returns/e
 import { CUSTOMER_REASONS } from '@/lib/returns/reasons';
 import type { PublicPiece } from '@/app/lib/returns/piece-context';
 import type { ExchangeCartLine } from '@/components/returns/ExchangePicker';
-import type { Calc, CalcRow } from './ui';
+import type { CatalogProductSummary, CatalogSku } from '@/app/lib/returns/exchange-catalog';
+import type { BarRow } from './ui';
 
 export interface OrderItem {
   id: number;
@@ -53,6 +54,22 @@ export interface PieceState {
   other: string;
   /** undefined until the customer answers the protection-ribbon question. */
   ribbonRemoved?: boolean;
+  /** Exchange pieces: same dress in another size, another dress, or a coupon. */
+  how?: ExchangeHow;
+  /** how = alt: the other dress picked in the sheet (before its size). */
+  alt?: CatalogProductSummary;
+  /** how = size | alt: the replacement variant. */
+  pick?: ReplacementPick;
+}
+
+export type ExchangeHow = 'size' | 'alt' | 'coupon';
+
+export interface ReplacementPick {
+  productId: string;
+  name: string;
+  imageUrl: string | null;
+  sku: CatalogSku;
+  variantName: string;
 }
 
 export interface PieceView {
@@ -172,49 +189,107 @@ const FEE_EXCEEDS_NOTE =
 const FEE_EXCEEDS_COUPON_NOTE =
   'رسوم الشحن أكبر من المبلغ المدفوع للقطعة (بعد الخصم أو الكوبون المستخدم في الطلب)، لذلك لا يتبقى رصيد للكوبون.';
 
-const countLabel = (base: string, plural: string, count: number) => (count > 1 ? `${plural} (${count})` : base);
-
-/** The money card in the prototype's layout, fed by the real split. */
-export function buildCalc(money: Money): Calc {
-  const { split, settlement, hasReturn, hasExchange, replacing } = money;
-  const mixed = hasReturn && hasExchange;
-  const rows: CalcRow[] = [];
-  if (hasExchange) {
-    rows.push({
-      label: mixed ? countLabel('قيمة قطعة الاستبدال', 'قيمة قطع الاستبدال', money.exchangeCount) : countLabel('قيمة القطعة', 'قيمة القطع', money.exchangeCount),
-      value: split.exchangeItemsTotal,
+/** The exchange pieces' replacements as cart lines (one per piece, same variants merged). */
+export function cartFromStates(chosen: Array<{ view: PieceView; state: PieceState }>): ExchangeCartLine[] {
+  const lines: ExchangeCartLine[] = [];
+  for (const { state } of chosen) {
+    if (state.type !== 'exchange' || (state.how !== 'size' && state.how !== 'alt') || !state.pick) continue;
+    const { pick } = state;
+    const found = lines.find((line) => line.skuId === pick.sku.id);
+    if (found) {
+      found.quantity += 1;
+      found.maxQuantity += 1;
+      continue;
+    }
+    lines.push({
+      productId: pick.productId,
+      skuId: pick.sku.id,
+      name: pick.name,
+      variantName: pick.variantName,
+      imageUrl: pick.imageUrl,
+      unitPrice: pick.sku.price,
+      quantity: 1,
+      maxQuantity: 1,
     });
   }
+  return lines;
+}
+
+export interface BarCalc {
+  rows: BarRow[];
+  label: string;
+  sub?: string;
+  amount: number;
+  /** What the customer pays now through the WhatsApp link (0 if nothing). */
+  pay: number;
+}
+
+const ar = (value: number) => `${value % 1 ? value.toFixed(2) : value} ر.س`;
+
+/** The bottom bar's calculation (design v2), fed by the real split and settlement. */
+export function buildBarCalc(money: Money): BarCalc {
+  const { split, settlement, hasReturn, hasExchange, replacing, currency } = money;
+  const count = money.returnCount + money.exchangeCount;
+  const ordering = replacing && money.cartTotal > 0;
+  const rows: BarRow[] = [
+    {
+      label: count > 2 ? 'قيمة قطعك' : count === 2 ? 'قيمة قطعتيك' : 'قيمة قطعتك',
+      sign: '+',
+      value: split.returnItemsTotal + split.exchangeItemsTotal,
+    },
+  ];
+  if (split.originalShipping > 0) {
+    rows.push({ label: 'شحن الطلب الأصلي', sign: '+', value: split.originalShipping, breakdown: ['يُضاف لأنكِ دفعتِه عند الشراء'] });
+  }
+  if (ordering) rows.push({ label: money.cartTotal > 0 && money.exchangeCount > 1 ? 'الفساتين الجديدة' : 'الفستان الجديد', sign: '−', value: money.cartTotal });
+
+  // Each shipment costs Mleha one leg; the customer pays only the fee.
+  const sar = currency.trim().toUpperCase() === 'SAR';
+  const legs = [`${ar(RETURN_SHIPMENT_LEG_FEE)} للشحنة الأولى`, `${ar(RETURN_SHIPMENT_LEG_FEE)} ${hasReturn ? 'لشحنة الاسترجاع' : 'لشحنة الاستبدال'}`];
+  if (ordering) legs.push(`${ar(RETURN_SHIPMENT_LEG_FEE)} للشحنة الجديدة`);
+  const was = legs.length * RETURN_SHIPMENT_LEG_FEE;
+  const shared = sar && was - split.processingFee >= 0.01;
+  const fee: BarRow = {
+    label: 'رسوم الشحن',
+    sign: '−',
+    value: split.processingFee,
+    was: shared ? was : undefined,
+    breakdown: sar ? legs : undefined,
+    note: shared ? 'تتكفل مليحة بجزء من رسوم الشحن' : undefined,
+  };
+  rows.push(fee);
+
+  if (ordering && settlement.needsPayment) {
+    return { rows, label: 'ستدفعين', sub: 'فرق السعر', amount: settlement.amountDue, pay: settlement.amountDue };
+  }
+  const coupon = hasExchange ? (ordering ? settlement.leftover : split.couponAmount) : 0;
   if (hasReturn) {
-    rows.push({
-      label: mixed ? countLabel('قيمة قطعة الاسترجاع', 'قيمة قطع الاسترجاع', money.returnCount) : countLabel('قيمة القطعة', 'قيمة القطع', money.returnCount),
-      value: split.returnItemsTotal,
-    });
-  }
-  if (split.originalShipping > 0) rows.push({ label: 'شحن الطلب الأصلي', value: split.originalShipping, sub: 'يُضاف لأنكِ دفعتِه عند الشراء' });
-  rows.push({ label: mixed ? 'رسوم الشحن (مرة واحدة)' : 'رسوم الشحن', value: split.processingFee, minus: true, sub: mixed ? 'تُخصم من المبلغ المسترد' : undefined });
-
-  if (!hasExchange) {
+    if (split.refundAmount <= 0 && coupon <= 0) fee.note = FEE_EXCEEDS_NOTE;
     return {
       rows,
-      totalLabel: 'المبلغ المسترد',
-      totalValue: split.refundAmount,
-      note: split.refundAmount <= 0 ? FEE_EXCEEDS_NOTE : 'يتحدد المبلغ النهائي بعد فحص القطعة.',
+      label: split.refundAmount > 0 ? 'المبلغ المسترد' : coupon > 0 ? 'رصيد الكوبون' : 'لا مبلغ مستحق',
+      sub: coupon > 0 && split.refundAmount > 0 ? `+ كوبون ${formatAmount(coupon, currency)}` : 'يُحدد نهائيًا بعد الفحص',
+      amount: split.refundAmount > 0 ? split.refundAmount : coupon,
+      pay: 0,
     };
   }
-  if (!replacing) {
-    if (!hasReturn) {
-      return { rows, totalLabel: 'رصيد الكوبون', totalValue: split.couponAmount, note: split.couponAmount <= 0 ? FEE_EXCEEDS_COUPON_NOTE : undefined };
-    }
-    rows.push({ label: 'رصيد الكوبون (قطع الاستبدال)', value: split.couponAmount, strong: true });
-    return { rows, totalLabel: 'المبلغ المسترد', totalValue: split.refundAmount, note: 'يتحدد المبلغ المسترد نهائيًا بعد فحص القطعة.' };
-  }
-  rows.push({ label: 'رصيد الاستبدال', value: split.couponAmount, strong: true });
-  if (hasReturn) rows.push({ label: 'المبلغ المسترد (قطع الاسترجاع)', value: split.refundAmount, strong: true, sub: 'يتحدد نهائيًا بعد فحص القطعة' });
-  if (money.cartTotal > 0) rows.push({ label: 'سعر البديل', value: money.cartTotal, minus: true });
-  if (settlement.needsPayment) return { rows, totalLabel: 'المطلوب دفعه', totalValue: settlement.amountDue, due: true };
-  if (settlement.leftover > 0 && money.cartTotal > 0) {
-    return { rows, totalLabel: 'رصيد متبقٍ يصلك ككوبون', totalValue: settlement.leftover, note: 'يصلك الكوبون عبر واتساب بعد فحص القطعة.' };
-  }
-  return { rows, totalLabel: 'لا يوجد مبلغ مستحق', totalValue: 0 };
+  if (coupon > 0) return { rows, label: 'رصيد الكوبون', sub: 'بعد الشحن', amount: coupon, pay: 0 };
+  if (!ordering) fee.note = FEE_EXCEEDS_COUPON_NOTE;
+  return { rows, label: 'لا مبلغ مستحق', amount: 0, pay: 0 };
+}
+
+function formatAmount(value: number, currency: string) {
+  const code = currency.trim().toUpperCase() || 'SAR';
+  return `${value.toFixed(2)} ${code === 'SAR' ? 'ر.س' : code}`;
+}
+
+/** Option value ids on an order line as Salla returns them (the variant the customer has). */
+export function itemOptionValueIds(item: OrderItem | undefined): string[] {
+  const options = (item as unknown as { options?: Array<{ value?: { id?: unknown } }> })?.options;
+  return Array.isArray(options)
+    ? options
+        .map((option) => option?.value?.id)
+        .filter((id) => id !== undefined && id !== null)
+        .map(String)
+    : [];
 }

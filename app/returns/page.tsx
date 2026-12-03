@@ -4,15 +4,13 @@ import { ManageFlow } from '@/components/returns/flow/ManageFlow';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { typeLabel } from '@/app/lib/returns/status';
 import type { PublicPiece } from '@/app/lib/returns/piece-context';
-import type { ExchangeCartLine } from '@/components/returns/ExchangePicker';
 import { customerStage, statusParts, type CustomerStage } from '@/lib/returns/customer-stage';
 import { isInternationalOrder } from '@/lib/returns/order-country';
-import { getItemAttributes } from '@/lib/returns/item-attributes';
-import { AltDetailStep, AltListStep, type AltSuggestion } from '@/components/returns/flow/AltStep';
-import { DoneStep, type CreatedReturn } from '@/components/returns/flow/DoneStep';
-import { ItemsStep } from '@/components/returns/flow/ItemsStep';
+import { DoneStep, type CreatedReturn, type DoneLine } from '@/components/returns/flow/DoneStep';
+import { effectiveHow, ItemsStep } from '@/components/returns/flow/ItemsStep';
 import {
   buildPieceViews,
+  cartFromStates,
   computeMoney,
   itemDetails,
   itemImage,
@@ -22,8 +20,8 @@ import {
   type PieceState,
   type ReturnsOrder,
 } from '@/components/returns/flow/model';
-import { ReviewStep, SendFailedStep } from '@/components/returns/flow/ReviewStep';
-import { formatMoney, ProdRow, RulesBlock, STORE_URL, useReturnsShell, whatsappLink } from '@/components/returns/flow/ui';
+import { SendFailedStep } from '@/components/returns/flow/SendFailedStep';
+import { Eyebrow, formatMoney, ProdRow, RulesBlock, Sheet, STORE_URL, useReturnsShell, whatsappLink } from '@/components/returns/flow/ui';
 
 const MERCHANT = {
   merchantId: process.env.NEXT_PUBLIC_MERCHANT_ID || '1234509876',
@@ -33,7 +31,7 @@ const MERCHANT = {
   city: process.env.NEXT_PUBLIC_MERCHANT_CITY || 'الرياض',
 };
 
-type Screen = 'search' | 'blocked' | 'manage' | 'existing' | 'items' | 'alts' | 'alt' | 'review' | 'sendfail' | 'done';
+type Screen = 'search' | 'blocked' | 'manage' | 'existing' | 'items' | 'sendfail' | 'done';
 
 interface Notice {
   title: string;
@@ -151,27 +149,22 @@ export default function ReturnsPage() {
 
   // request being built
   const [states, setStates] = useState<Record<string, PieceState>>({});
-  const [chosenMode, setMode] = useState<ExchangeMode>('order');
   const [exchangeOrdersEnabled, setExchangeOrdersEnabled] = useState<boolean | null>(null);
   /** The order was bought with an exchange coupon: exchange again by coupon only, 60 SAR fee. */
   const [repeatExchange, setRepeatExchange] = useState(false);
-  const [cart, setCart] = useState<ExchangeCartLine[]>([]);
-  const [openProductId, setOpenProductId] = useState<string | null>(null);
   const [paymentMethods, setPaymentMethods] = useState<Array<{ slug: string; label: string }>>([]);
   const [paymentMethod, setPaymentMethod] = useState('');
-  const [agree, setAgree] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const submitLock = useRef(false);
   const [itemsNotice, setItemsNotice] = useState<string | null>(null);
-  const [redirecting, setRedirecting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [doneLines, setDoneLines] = useState<DoneLine[]>([]);
   const [checking, setChecking] = useState(false);
   const [created, setCreated] = useState<CreatedReturn | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
 
   const replacementAllowed = exchangeOrdersEnabled === true && !repeatExchange;
-  const mode: ExchangeMode = replacementAllowed ? chosenMode : 'coupon';
 
   /* ---------- navigation with the browser back button ---------- */
   const setScreen = useCallback((next: Screen, replace = false) => {
@@ -192,7 +185,7 @@ export default function ReturnsPage() {
     const onPop = (event: PopStateEvent) => {
       const target = (event.state?.rf as Screen | undefined) ?? 'search';
       // Never step back into a finished or half-sent request.
-      setScreenState((current) => (current === 'done' ? 'done' : target === 'sendfail' || target === 'done' ? 'review' : target));
+      setScreenState((current) => (current === 'done' ? 'done' : target === 'sendfail' || target === 'done' ? 'items' : target));
       window.scrollTo(0, 0);
     };
     window.addEventListener('popstate', onPop);
@@ -211,38 +204,26 @@ export default function ReturnsPage() {
   const chosen = useMemo(
     () =>
       views
-        .filter((view) => states[view.key]?.selected && states[view.key]?.ribbonRemoved !== true)
-        .map((view) => ({ view, state: states[view.key] })),
-    [views, states],
+        .filter((view) => view.piece.allowedTypes.length > 0 && states[view.key]?.selected && states[view.key]?.ribbonRemoved !== true)
+        .map((view) => {
+          const state = states[view.key];
+          const how = effectiveHow(state, replacementAllowed);
+          return { view, state: { ...state, how, pick: how === 'coupon' ? undefined : state.pick } };
+        }),
+    [views, states, replacementAllowed],
   );
+  // Replacements picked on the cards; with none, the exchange is by coupon.
+  const cart = useMemo(() => cartFromStates(chosen), [chosen]);
+  const mode: ExchangeMode = cart.length > 0 ? 'order' : 'coupon';
   const money = useMemo(
     () => (order ? computeMoney(order, chosen, mode, cart) : null),
     [order, chosen, mode, cart],
   );
   const displayOrderNumber = order?.reference_id || orderNumber;
-
-  const suggestions: AltSuggestion[] = useMemo(() => {
-    const list: AltSuggestion[] = [];
-    for (const { view, state } of chosen) {
-      if (state.type !== 'exchange' || list.some((entry) => entry.productId === view.piece.productId)) continue;
-      const item = order?.items.find((entry) => String(entry.id) === view.piece.orderItemId);
-      const { color, size } = getItemAttributes(item);
-      list.push({
-        productId: view.piece.productId,
-        name: item?.name || item?.product?.name || view.name,
-        imageUrl: itemImage(item),
-        currentVariant: [size && `مقاس ${size}`, color && `لون ${color}`].filter(Boolean).join('، ') || item?.variant?.name || '',
-      });
-    }
-    return list;
-  }, [chosen, order]);
-  const creditWho = useMemo(() => {
-    const names = chosen.filter(({ state }) => state.type === 'exchange').map(({ view }) => [view.name, view.details].filter(Boolean).join(' · '));
-    return names.length ? `يخص ${names.join('، ')}` : '';
-  }, [chosen]);
+  const needsPayment = Boolean(money?.replacing && money.settlement.needsPayment);
 
   useEffect(() => {
-    if (!money?.replacing || paymentMethods.length > 0) return;
+    if (!needsPayment || paymentMethods.length > 0) return;
     fetch(`/api/returns/exchange/payment-methods?merchantId=${encodeURIComponent(MERCHANT.merchantId)}`)
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
@@ -251,7 +232,7 @@ export default function ReturnsPage() {
         if (data.methods.length === 1) setPaymentMethod(data.methods[0].slug);
       })
       .catch(() => undefined);
-  }, [money?.replacing, paymentMethods.length]);
+  }, [needsPayment, paymentMethods.length]);
 
   /* ---------- search (1-4) ---------- */
   const resetAll = () => {
@@ -262,8 +243,6 @@ export default function ReturnsPage() {
     setCanCreateNew(true);
     setManualReview(false);
     setStates({});
-    setCart([]);
-    setAgree(false);
     setSubmitError('');
     setCreated(null);
     setItemsNotice(null);
@@ -425,7 +404,7 @@ export default function ReturnsPage() {
     setScreen('search');
   };
 
-  /* ---------- items (5-11) ---------- */
+  /* ---------- items ---------- */
   const updatePiece = (key: string, next: Partial<PieceState>) => {
     setStates((previous) => {
       const view = views.find((entry) => entry.key === key);
@@ -440,24 +419,16 @@ export default function ReturnsPage() {
     setSubmitError('');
   };
 
-  const afterItems = () => {
-    if (money?.replacing) setScreen('alts');
-    else {
-      setCart([]);
-      setScreen('review');
-    }
-  };
-
   /* ---------- submit (15-22) ---------- */
   const flowLabel = !money
     ? ''
     : money.hasExchange && money.hasReturn
-      ? 'طلب مختلط'
+      ? 'الاستبدال والاسترجاع'
       : money.hasReturn
-        ? 'استرجاع'
+        ? 'الاسترجاع'
         : money.replacing
-          ? 'استبدال ببديل'
-          : 'استبدال بكوبون';
+          ? 'الاستبدال'
+          : 'الاستبدال بكوبون';
 
   const buildReason = () => {
     const first = chosen[0]?.state;
@@ -509,7 +480,7 @@ export default function ReturnsPage() {
             ? {
                 mode,
                 lines: money.replacing ? cart.map((line) => ({ productId: line.productId, skuId: line.skuId, quantity: line.quantity })) : [],
-                paymentMethod: money.replacing && money.settlement.needsPayment ? paymentMethod : undefined,
+                paymentMethod: needsPayment ? paymentMethod || paymentMethods[0]?.slug : undefined,
               }
             : undefined,
           customerMobile: toLatinDigits(mobile).replace(/[^\d+]/g, ''),
@@ -532,21 +503,26 @@ export default function ReturnsPage() {
         setScreen('sendfail');
         return;
       }
-      if (data.errorCode === 'EXCHANGE_ORDERS_DISABLED') {
-        setExchangeOrdersEnabled(false);
-        setCart([]);
-      }
+      // Replacements were switched off meanwhile: the cards fall back to coupon.
+      if (data.errorCode === 'EXCHANGE_ORDERS_DISABLED') setExchangeOrdersEnabled(false);
       setSubmitError(data.message || data.error || 'حدث خطأ غير متوقع، حاولي مرة أخرى.');
       return;
     }
     const createdRequest = data.returnRequest as CreatedReturn;
-    const paymentUrl = createdRequest?.exchangeOrder?.paymentUrl;
-    if (paymentUrl) {
-      // Saved; the customer finishes paying the difference on Salla.
-      setRedirecting(true);
-      window.location.href = paymentUrl;
-      return;
-    }
+    // The payment link (if any) goes out on WhatsApp; the done screen links it too.
+    const ordered = Boolean(createdRequest?.exchangeOrder?.created);
+    setDoneLines(
+      chosen.map(({ view, state }) => ({
+        key: view.key,
+        name: view.name,
+        what:
+          state.type === 'return'
+            ? 'استرجاع'
+            : ordered && state.pick
+              ? `استبدال بـ ${state.how === 'size' ? 'نفس الفستان' : state.pick.name}${state.pick.variantName ? ` · ${state.pick.variantName}` : ''}`
+              : 'استبدال بكوبون',
+      })),
+    );
     setCreated(createdRequest);
     setScreen('done', true);
   };
@@ -573,7 +549,7 @@ export default function ReturnsPage() {
       return;
     }
     toast('لم يُنشأ الطلب، يمكنك إعادة الإرسال');
-    setScreen('review', true);
+    setScreen('items', true);
   };
 
   /* ---------- done (22): the customer changed their mind ---------- */
@@ -625,16 +601,16 @@ export default function ReturnsPage() {
   if (screen === 'search' || !order) {
     return (
       <div className="pad">
-        <h1>طلب إرجاع أو استبدال</h1>
-        <p className="lead">أدخلي رقم الطلب ورقم الجوال للوصول إلى منتجات طلبك.</p>
+        <h1>الإرجاع والاستبدال</h1>
+        <p className="lead">أدخلي رقم الطلب ورقم الجوال المستخدم عند الشراء.</p>
         {notice && (
-          <div className="banner" role="alert">
+          <div className="banner err" role="alert">
             <b>{notice.title}</b>
             <p>{notice.text}</p>
           </div>
         )}
         <form className="card" onSubmit={handleSearch} noValidate>
-          <label className="f" htmlFor="rf-order">
+          <label className="f" htmlFor="rf-order" style={{ marginTop: 0 }}>
             رقم الطلب
           </label>
           <input
@@ -642,7 +618,7 @@ export default function ReturnsPage() {
             className={`inp ${searchErrors.order ? 'err' : ''}`}
             inputMode="numeric"
             autoComplete="off"
-            placeholder={searchErrors.order ? 'أدخلي رقم الطلب' : 'مثال: 251263484'}
+            placeholder="251263484"
             value={orderNumber}
             disabled={searching}
             onChange={(event) => setOrderNumber(event.target.value)}
@@ -650,7 +626,7 @@ export default function ReturnsPage() {
           {searchErrors.order ? (
             <div className="err-t">{searchErrors.order}</div>
           ) : (
-            <div className="help-t">يمكنك العثور على رقم الطلب في رسالة التأكيد المرسلة إليك عبر البريد الإلكتروني.</div>
+            <div className="help-t">تجدينه في رسالة تأكيد الطلب.</div>
           )}
           <label className="f" htmlFor="rf-mobile">
             رقم الجوال
@@ -667,39 +643,23 @@ export default function ReturnsPage() {
             disabled={searching}
             onChange={(event) => setMobile(event.target.value)}
           />
-          {searchErrors.mobile ? (
-            <div className="err-t">{searchErrors.mobile}</div>
-          ) : (
-            <div className="help-t">رقم الجوال المستخدم عند إنشاء الطلب، للتأكد من أن الطلب يخصك.</div>
-          )}
-          <button type="submit" className="btn" disabled={searching}>
+          {searchErrors.mobile && <div className="err-t">{searchErrors.mobile}</div>}
+          <button type="submit" className="btn" style={{ marginTop: 16 }} disabled={searching}>
             {searching ? (
               <>
-                <span className="spin" />
-                جارٍ البحث عن الطلب...
+                <span className="spin" /> جارٍ البحث...
               </>
-            ) : notice ? (
-              'إعادة البحث عن الطلب ←'
             ) : (
-              'البحث عن الطلب ←'
+              'متابعة'
             )}
           </button>
         </form>
-        {searching && (
-          <>
-            <div className="banner">
-              <b>نبحث عن طلبك</b>
-              <p>يرجى الانتظار قليلًا دون إعادة إرسال البيانات.</p>
-            </div>
-            <div className="prog">
-              <i />
-            </div>
-          </>
-        )}
         {notice && (
-          <button type="button" className="link" onClick={openHelp}>
-            ما زلتِ بحاجة للمساعدة؟ تواصلي معنا.
-          </button>
+          <div className="center">
+            <button type="button" className="link" onClick={openHelp}>
+              ما زلتِ بحاجة للمساعدة؟ تواصلي معنا
+            </button>
+          </div>
         )}
         <RulesBlock />
       </div>
@@ -721,31 +681,26 @@ export default function ReturnsPage() {
   if (screen === 'blocked' && blocked) {
     return (
       <div className="pad">
+        <Eyebrow orderNumber={displayOrderNumber} />
         <h1>{blocked.title}</h1>
         <p className="lead">{blocked.lead}</p>
-        <div className="banner">
-          <div className="row">
-            <span>رقم الطلب</span>
-            <span className="v">{displayOrderNumber}</span>
-          </div>
-          {blocked.statusLabel && (
+        {blocked.statusLabel && (
+          <div className="banner">
             <div className="row" style={{ margin: 0 }}>
               <span>حالة الطلب</span>
-              <span className="v" style={{ color: 'var(--brand)' }}>
-                {blocked.statusLabel}
-              </span>
+              <span className="v">{blocked.statusLabel}</span>
             </div>
-          )}
-        </div>
+          </div>
+        )}
         <div className="card">
           <div className="sect">{blocked.cardTitle}</div>
-          <p className="lead" style={{ margin: '8px 0 0' }}>
+          <p className="lead" style={{ margin: '6px 0 0' }}>
             {blocked.cardText}
           </p>
         </div>
         {blocked.manageOrder && (
           <a
-            className="btn"
+            className="btn wa"
             href={whatsappLink(displayOrderNumber, `مرحبًا، أرغب بإلغاء أو تعديل طلبي رقم ${displayOrderNumber}`)}
             target="_blank"
             rel="noopener noreferrer"
@@ -753,122 +708,113 @@ export default function ReturnsPage() {
             إلغاء أو تعديل الطلب عبر واتساب
           </a>
         )}
-        <button type="button" className={`btn ${blocked.manageOrder ? 'ghost' : ''}`} onClick={openHelp}>
-          التواصل مع خدمة العملاء
+        <button type="button" className="btn ghost" onClick={openHelp}>
+          تواصلي معنا
         </button>
-        <button type="button" className="link" onClick={backToSearch}>
-          الرجوع إلى البحث عن الطلب
-        </button>
+        <div className="center">
+          <button type="button" className="link" onClick={backToSearch}>
+            الرجوع إلى البحث عن الطلب
+          </button>
+        </div>
       </div>
     );
   }
 
   if (screen === 'existing') {
+    const confirming = existing.find((entry) => entry.id === confirmCancelId);
     return (
       <div className="pad">
+        <Eyebrow orderNumber={displayOrderNumber} />
         <h1>يوجد طلب قيد المعالجة</h1>
-        <p className="lead">{existing.length > 1 ? 'هذا الطلب مرتبط بطلبات سابقة.' : 'هذا الطلب مرتبط بطلب سابق.'}</p>
+        <p className="lead">
+          {existing.length > 1 ? 'هذا الطلب مرتبط بطلبات سابقة' : 'هذا الطلب مرتبط بطلب سابق'}، فلا تحتاجين إلى إنشاء طلب آخر لنفس القطع.
+          {canCreateNew ? ' يمكنك اختيار قطعة أخرى غير مرتبطة بطلب قائم.' : ''}
+        </p>
         {existing.map((entry) => {
           const cancellable = ['pending_review', 'approved'].includes(entry.status);
           const refund = entry.type !== 'exchange' ? Number(entry.totalRefundAmount) : 0;
           const credit = entry.type === 'return' ? 0 : Number(entry.couponAmount ?? (entry.type === 'exchange' ? entry.totalRefundAmount : 0));
           return (
-            <div key={entry.id} style={{ marginBottom: 18 }}>
-              <div className="banner">
+            <div key={entry.id} className="card">
+              <div className="row" style={{ marginTop: 0 }}>
+                <span className="k">طلب {typeLabel(entry.type)}</span>
+                <span className="v">{STATUS_LABELS[entry.status] || entry.status}</span>
+              </div>
+              <div className="hr" style={{ margin: '12px -20px 14px' }} />
+              {entry.items.map((item) => {
+                const orderItem = order.items.find(
+                  (line) => String(line.product?.id ?? line.product_id ?? line.productId ?? '') === String(item.productId ?? '-'),
+                );
+                return (
+                  <div key={item.id} style={{ marginBottom: 12 }}>
+                    <ProdRow
+                      name={item.productName}
+                      imageUrl={itemImage(orderItem)}
+                      details={[item.variantName || itemDetails(orderItem), item.quantity > 1 ? `الكمية: ${item.quantity}` : ''].filter(Boolean).join(' · ')}
+                    />
+                  </div>
+                );
+              })}
+              {entry.smsaTrackingNumber && (
                 <div className="row">
-                  <span>نوع الطلب</span>
-                  <span className="v">طلب {typeLabel(entry.type)}</span>
-                </div>
-                <div className="row">
-                  <span>رقم الطلب الأصلي</span>
-                  <span className="v">{displayOrderNumber}</span>
-                </div>
-                <div className="row" style={{ margin: 0 }}>
-                  <span>الحالة</span>
-                  <span className="v" style={{ color: 'var(--brand)' }}>
-                    {STATUS_LABELS[entry.status] || entry.status}
+                  <span className="k">رقم تتبع الشحنة</span>
+                  <span className="v" style={{ direction: 'ltr' }}>
+                    {entry.smsaTrackingNumber}
                   </span>
                 </div>
-              </div>
-              <div className="card">
-                <div className="sect brand">{entry.items.length > 1 ? 'القطع المرتبطة بالطلب' : 'القطعة المرتبطة بالطلب'}</div>
-                {entry.items.map((item) => {
-                  const orderItem = order.items.find(
-                    (line) => String(line.product?.id ?? line.product_id ?? line.productId ?? '') === String(item.productId ?? '-'),
-                  );
-                  return (
-                    <div key={item.id} style={{ marginBottom: 10 }}>
-                      <ProdRow
-                        name={item.productName}
-                        imageUrl={itemImage(orderItem)}
-                        details={[item.variantName || itemDetails(orderItem), item.quantity > 1 ? `الكمية: ${item.quantity}` : ''].filter(Boolean).join(' · ')}
-                      />
-                    </div>
-                  );
-                })}
-                {entry.smsaTrackingNumber && (
-                  <div className="row">
-                    <span className="k">رقم تتبع الشحنة</span>
-                    <span className="v" style={{ direction: 'ltr' }}>
-                      {entry.smsaTrackingNumber}
-                    </span>
-                  </div>
-                )}
-                {refund > 0 && (
-                  <div className="row">
-                    <span className="k">المبلغ المتوقع للاسترداد</span>
-                    <span className="v">{formatMoney(refund, entry.currency)}</span>
-                  </div>
-                )}
-                {credit > 0 && (
-                  <div className="row">
-                    <span className="k">رصيد الاستبدال</span>
-                    <span className="v">{formatMoney(credit, entry.currency)}</span>
-                  </div>
-                )}
-              </div>
+              )}
+              {refund > 0 && (
+                <div className="row">
+                  <span className="k">المبلغ المتوقع للاسترداد</span>
+                  <span className="v">{formatMoney(refund, entry.currency)}</span>
+                </div>
+              )}
+              {credit > 0 && (
+                <div className="row">
+                  <span className="k">رصيد الاستبدال</span>
+                  <span className="v">{formatMoney(credit, entry.currency)}</span>
+                </div>
+              )}
               {entry.statusUrl && (
-                <a className="btn" href={entry.statusUrl}>
-                  متابعة الطلب الحالي
+                <a className="btn" href={entry.statusUrl} style={{ marginTop: 14 }}>
+                  متابعة الطلب
                 </a>
               )}
-              {cancellable &&
-                (confirmCancelId === entry.id ? (
-                  <>
-                    <div className="warn">هل تريدين إلغاء هذا الطلب؟ لا يمكن التراجع عن الإلغاء.</div>
-                    <button type="button" className="btn" disabled={cancellingId === entry.id} onClick={() => cancelExisting(entry.id)}>
-                      {cancellingId === entry.id && <span className="spin" />}
-                      تأكيد إلغاء الطلب
-                    </button>
-                    <button type="button" className="btn ghost" onClick={() => setConfirmCancelId(null)}>
-                      تراجع
-                    </button>
-                  </>
-                ) : (
+              {cancellable && (
+                <div className="center">
                   <button type="button" className="link" onClick={() => setConfirmCancelId(entry.id)}>
                     إلغاء هذا الطلب
                   </button>
-                ))}
+                </div>
+              )}
             </div>
           );
         })}
-        <div className="banner">
-          <b>لا تحتاجين إلى إنشاء طلب آخر</b>
-          <p>
-            {existing.length > 1 || existing.some((entry) => entry.items.length > 1)
-              ? 'تابعي الطلبات الحالية لهذه القطع.'
-              : 'تابعي الطلب الحالي لهذه القطعة.'}
-            {canCreateNew ? ' يمكنك العودة واختيار قطعة أخرى غير مرتبطة بطلب قائم.' : ''}
-          </p>
-        </div>
         {canCreateNew && (
           <button type="button" className="btn ghost" onClick={() => setScreen('items')}>
             اختيار قطعة أخرى
           </button>
         )}
-        <button type="button" className="link" onClick={backToSearch}>
-          الرجوع إلى البحث عن الطلب
-        </button>
+        <div className="center">
+          <button type="button" className="link" onClick={backToSearch}>
+            الرجوع إلى البحث عن الطلب
+          </button>
+        </div>
+        {confirming && (
+          <Sheet
+            title={`إلغاء طلب ${typeLabel(confirming.type)}؟`}
+            lead="سيُلغى الطلب ولن تُعاد القطعة. يمكنك تقديم طلب جديد ما دامت المهلة سارية."
+            onClose={() => cancellingId === null && setConfirmCancelId(null)}
+          >
+            <button type="button" className="btn" disabled={cancellingId === confirming.id} onClick={() => cancelExisting(confirming.id)}>
+              {cancellingId === confirming.id && <span className="spin" />}
+              نعم، إلغاء الطلب
+            </button>
+            <button type="button" className="btn ghost" disabled={cancellingId === confirming.id} onClick={() => setConfirmCancelId(null)}>
+              تراجع
+            </button>
+          </Sheet>
+        )}
       </div>
     );
   }
@@ -879,92 +825,23 @@ export default function ReturnsPage() {
     return (
       <ItemsStep
         orderNumber={displayOrderNumber}
+        merchantId={MERCHANT.merchantId}
+        items={order.items}
         views={views}
         states={states}
         onPiece={updatePiece}
-        mode={mode}
-        onMode={setMode}
-        exchangeOrdersEnabled={repeatExchange ? false : exchangeOrdersEnabled}
+        replacementAllowed={replacementAllowed}
         money={money}
         manualReview={manualReview}
         notice={itemsNotice}
         feeError={order.returnFeeQuoteError}
-        onNext={afterItems}
-        onBack={backToSearch}
-      />
-    );
-  }
-
-  if (screen === 'alts') {
-    return (
-      <AltListStep
-        merchantId={MERCHANT.merchantId}
-        money={money}
-        who={creditWho}
-        suggestions={suggestions}
-        cart={cart}
-        onCart={setCart}
-        onOpen={(productId) => {
-          setOpenProductId(productId);
-          setScreen('alt');
-        }}
-        onUseCoupon={() => {
-          setMode('coupon');
-          setCart([]);
-          toast('تم اختيار الكوبون');
-          setScreen('items');
-        }}
-        onNext={() => setScreen('review')}
-        onBack={() => setScreen('items')}
-      />
-    );
-  }
-
-  if (screen === 'alt' && openProductId) {
-    return (
-      <AltDetailStep
-        key={openProductId}
-        merchantId={MERCHANT.merchantId}
-        productId={openProductId}
-        money={money}
-        who={creditWho}
-        cart={cart}
-        onAdd={(line) => {
-          setCart((previous) => {
-            const found = previous.find((entry) => entry.skuId === line.skuId);
-            if (found) {
-              return previous.map((entry) =>
-                entry.skuId === line.skuId ? { ...entry, quantity: Math.min(entry.quantity + line.quantity, entry.maxQuantity) } : entry,
-              );
-            }
-            return [...previous, line];
-          });
-          setScreen('review');
-        }}
-        onBack={() => setScreen('alts')}
-      />
-    );
-  }
-
-  if (screen === 'review') {
-    return (
-      <ReviewStep
-        orderNumber={displayOrderNumber}
-        mobile={toLatinDigits(mobile)}
-        chosen={chosen}
-        cart={cart}
-        money={money}
         paymentMethods={paymentMethods}
         paymentMethod={paymentMethod}
         onPaymentMethod={setPaymentMethod}
-        agree={agree}
-        onAgree={setAgree}
         submitting={submitting}
-        redirecting={redirecting}
         error={submitError}
         onSubmit={submit}
-        onEdit={() => setScreen('items')}
-        onEditAlt={() => setScreen('alts')}
+        onBack={backToSearch}
       />
     );
   }
@@ -973,18 +850,17 @@ export default function ReturnsPage() {
     return (
       <SendFailedStep
         orderNumber={displayOrderNumber}
-        money={money}
         flowLabel={flowLabel}
         checking={checking}
         onCheck={checkStatus}
-        onBack={() => setScreen('review')}
+        onBack={() => setScreen('items')}
         onHelp={openHelp}
       />
     );
   }
 
   if (screen === 'done' && created) {
-    return <DoneStep request={created} onCancel={() => cancelCreated(created.id)} onStartOver={backToSearch} />;
+    return <DoneStep request={created} lines={doneLines} onCancel={() => cancelCreated(created.id)} onStartOver={backToSearch} />;
   }
 
   return (
