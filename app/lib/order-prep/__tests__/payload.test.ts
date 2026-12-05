@@ -132,3 +132,43 @@ test('the stored claim payload drops customer contact details', () => {
   assert.ok(Array.isArray(trimmed.items));
   assert.equal(trimmed.reference_id, 241105);
 });
+
+// Salla puts a paid gift wrap in the order's top-level `options` as an order option.
+const giftWrapOption = {
+  id: 1488971774,
+  sku: '',
+  name: 'تغليف كهدية',
+  quantity: 1,
+  options: [],
+  product_type: 'order_option',
+  product: { id: 870445212, sku: '', name: 'تغليف كهدية', type: 'order_option' },
+};
+
+test('buildPrepOrder never takes the gift-wrap order option as the item', () => {
+  const order = buildPrepOrder({
+    orderId: '7',
+    orderNumber: '304151610',
+    placedAt: null,
+    rawOrder: { id: 7, reference_id: 304151610, options: [giftWrapOption] },
+    storedItems: [
+      { sku: '0076-03', name: 'فستان زيتي', quantity: 1, productId: '1274026540' },
+      { sku: '7649-25', name: 'فستان أحمر', quantity: 1, productId: '1850478871' },
+    ],
+    locations: [],
+  });
+  assert.deepEqual(order.items.map((item) => item.sku).sort(), ['0076-03', '7649-25']);
+  assert.ok(order.gift);
+});
+
+test('buildPrepOrder drops order options from the item list and flags the gift wrap', () => {
+  const order = buildPrepOrder({
+    orderId: '8',
+    orderNumber: '8',
+    placedAt: null,
+    rawOrder: { ...rawOrder, gift: undefined, items: [rawOrder.items[0], giftWrapOption], options: [giftWrapOption] },
+    locations: [],
+  });
+  assert.deepEqual(order.items.map((item) => item.sku), ['0115']);
+  assert.equal(order.totalUnits, 1);
+  assert.deepEqual(order.gift, { flagged: false, message: null });
+});

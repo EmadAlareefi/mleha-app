@@ -8,6 +8,7 @@ import {
   getItemQuantity,
   getItemSku,
   getStringValue,
+  isOrderOption,
   isPlainObject,
   normalizeItemOptions,
   resolveItemArray,
@@ -125,6 +126,16 @@ function hasGift(rawGift: unknown): boolean {
   return false;
 }
 
+/** A gift-wrap add-on bought with the order (Salla `options`, type order_option). */
+function hasGiftWrapOption(rawOptions: unknown): boolean {
+  if (!Array.isArray(rawOptions)) return false;
+  return rawOptions.some((option) => {
+    if (!isOrderOption(option)) return false;
+    const name = getStringValue(option?.name ?? option?.product?.name);
+    return name.includes('هدية') || name.includes('تغليف');
+  });
+}
+
 export type BuildPrepOrderInput = {
   orderId: string;
   orderNumber: string | null;
@@ -141,7 +152,9 @@ export type BuildPrepOrderInput = {
 /** The packer's view of one order, from the stored Salla payload. */
 export function buildPrepOrder(input: BuildPrepOrderInput): PrepOrder {
   const raw = isPlainObject(input.rawOrder) ? input.rawOrder : {};
-  const rawItems = resolveItemArray(raw.items ?? raw);
+  // Only the order's own item lists: a loose scan of the whole payload would
+  // pick up its top-level `options` (gift wrap) as the only "item".
+  const rawItems = resolveItemArray(raw.items ?? raw, 0, false).filter((item) => !isOrderOption(item));
   const promoIds = input.promoProductIds ?? new Set<string>();
 
   const items: PrepItem[] =
@@ -193,7 +206,7 @@ export function buildPrepOrder(input: BuildPrepOrderInput): PrepOrder {
 
   const destination = detectInternationalOrder(raw);
   const address = getShippingAddressSummary(raw);
-  const giftFromPayload = hasGift(raw.gift);
+  const giftFromPayload = hasGift(raw.gift) || hasGiftWrapOption(raw.options);
   const isPromo = sortedItems.some((item) => item.productId !== null && promoIds.has(item.productId));
 
   return {

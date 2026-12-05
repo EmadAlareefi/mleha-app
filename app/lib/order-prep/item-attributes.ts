@@ -74,15 +74,24 @@ const NESTED_KEYS = [
   'value',
 ];
 
-/** The line-item array of an order payload, wherever Salla put it. */
-export function resolveItemArray(source: unknown, depth = 0): AnyRecord[] {
+/** Salla order-level add-ons (gift wrap, …): not products to pick. */
+export const isOrderOption = (item: unknown): boolean =>
+  isPlainObject(item) && (item.product_type === 'order_option' || item.product?.type === 'order_option');
+
+/**
+ * The line-item array of an order payload, wherever Salla put it.
+ * With `loose`, a payload with no known item key is scanned for any array of
+ * line-item-like objects; the order's top-level `options` (gift wrap, …) and
+ * order options are never taken as items.
+ */
+export function resolveItemArray(source: unknown, depth = 0, loose = true): AnyRecord[] {
   if (source === null || source === undefined || depth > 8) return [];
   if (Array.isArray(source)) return source as AnyRecord[];
   if (typeof source === 'string') {
     const trimmed = source.trim();
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
-        return resolveItemArray(JSON.parse(trimmed), depth + 1);
+        return resolveItemArray(JSON.parse(trimmed), depth + 1, loose);
       } catch {
         return [];
       }
@@ -98,16 +107,18 @@ export function resolveItemArray(source: unknown, depth = 0): AnyRecord[] {
   for (const key of [...DIRECT_ARRAY_KEYS, ...NESTED_KEYS]) {
     const value: unknown = source[key];
     if (!value || value === source) continue;
-    const resolved = resolveItemArray(value, depth + 1);
+    const resolved = resolveItemArray(value, depth + 1, loose);
     if (resolved.length > 0) return resolved;
   }
+  if (!loose) return [];
   const flattened: AnyRecord[] = [];
-  Object.values(source).forEach((value) => {
+  Object.entries(source).forEach(([key, value]) => {
+    if (key === 'options') return;
     if (Array.isArray(value) && value.length > 0) {
       value.forEach((entry) => {
-        if (isLikelyLineItem(entry)) flattened.push(entry as AnyRecord);
+        if (isLikelyLineItem(entry) && !isOrderOption(entry)) flattened.push(entry as AnyRecord);
       });
-    } else if (isPlainObject(value) && isLikelyLineItem(value)) {
+    } else if (isPlainObject(value) && isLikelyLineItem(value) && !isOrderOption(value)) {
       flattened.push(value);
     }
   });
