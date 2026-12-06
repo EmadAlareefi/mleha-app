@@ -7,9 +7,11 @@ import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { formatAgeAr } from '@/app/lib/order-prep/riyadh-time';
 import type { InternationalOrderRow, Stage } from '@/app/lib/international-orders/service';
 
-type Filter = 'attention' | 'all' | 'sent' | 'held';
+type Filter = 'attention' | 'all' | 'sent' | 'approved' | 'held';
 
 const wasSent = (o: InternationalOrderRow) => Boolean(o.shippingInfo?.sentAt);
+/** Incomplete data and nobody has decided yet: it waits at shipping. */
+const needsDecision = (o: InternationalOrderRow) => o.missing.length > 0 && !o.hold && !o.approval;
 
 const REFRESH_MS = 60_000;
 
@@ -61,6 +63,9 @@ export default function InternationalOrdersClient() {
   const [reason, setReason] = useState('');
   const [releasing, setReleasing] = useState<InternationalOrderRow | null>(null);
   const [messaging, setMessaging] = useState<InternationalOrderRow | null>(null);
+  const [approving, setApproving] = useState<InternationalOrderRow | null>(null);
+  const [approveNote, setApproveNote] = useState('');
+  const [revoking, setRevoking] = useState<InternationalOrderRow | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -91,7 +96,7 @@ export default function InternationalOrdersClient() {
       });
       const data = await response.json();
       if (!data.success) throw new Error(data.error || 'لم يتم');
-      toast({ title: done });
+      toast({ title: data.message || done });
       await load();
     } catch (error) {
       toast({ title: 'لم يتم', description: error instanceof Error ? error.message : '', variant: 'destructive' });
@@ -103,9 +108,10 @@ export default function InternationalOrdersClient() {
   const counts = useMemo(() => {
     const list = orders ?? [];
     return {
-      attention: list.filter((o) => o.missing.length > 0 && !o.hold).length,
+      attention: list.filter(needsDecision).length,
       all: list.length,
       sent: list.filter(wasSent).length,
+      approved: list.filter((o) => o.approval).length,
       held: list.filter((o) => o.hold).length,
     };
   }, [orders]);
@@ -114,7 +120,15 @@ export default function InternationalOrdersClient() {
     const q = query.trim().toLowerCase();
     return (orders ?? [])
       .filter((o) =>
-        filter === 'held' ? o.hold : filter === 'sent' ? wasSent(o) : filter === 'attention' ? o.missing.length > 0 && !o.hold : true,
+        filter === 'held'
+          ? o.hold
+          : filter === 'sent'
+            ? wasSent(o)
+            : filter === 'approved'
+              ? o.approval
+              : filter === 'attention'
+                ? needsDecision(o)
+                : true,
       )
       .filter((o) =>
         !q
@@ -135,17 +149,18 @@ export default function InternationalOrdersClient() {
   }
 
   const tabs: Array<{ key: Filter; label: string }> = [
-    { key: 'attention', label: `بيانات ناقصة (${counts.attention})` },
+    { key: 'attention', label: `بيانات ناقصة — بانتظار قرارك (${counts.attention})` },
     { key: 'all', label: `الكل (${counts.all})` },
     { key: 'sent', label: `أُرسلت لها الرسالة (${counts.sent})` },
+    { key: 'approved', label: `يُشحن كما هو (${counts.approved})` },
     { key: 'held', label: `موقوفة (${counts.held})` },
   ];
 
   return (
     <div className="space-y-4">
       <p className="rounded-xl bg-sky-50 px-4 py-3 text-sm text-sky-900">
-        راجعي اسم المستلم والعنوان ورقم الجوال. إذا وجدتِ خطأ اضغطي «إيقاف الطلب»: لن يُسلَّم لمجهز ولن تُطبع بوليصته حتى
-        تزيلي الإيقاف. الطلبات التي لا تُوقف تكمل في المستودع تلقائيًا.
+        الطلبات الكاملة البيانات (اسم ثلاثي، الحي، الشارع) تُشحن تلقائيًا من المستودع. الطلب الذي ينقصه شيء ينتظر عند الشحن
+        حتى تقرري: «اشحن كما هو» فتُطلب بوليصته من سلة، أو «لا تشحن» فلا يُسلَّم لمجهز ولا تُطبع بوليصته حتى تزيلي الإيقاف.
       </p>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -203,6 +218,14 @@ export default function InternationalOrdersClient() {
                     <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs text-emerald-700">✓ أُرسلت رسالة الاستكمال</span>
                   ) : null}
                   {o.hold ? <span className="rounded-full bg-rose-100 px-3 py-1 text-xs text-rose-700">موقوف</span> : null}
+                  {o.approval ? (
+                    <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs text-emerald-700">✓ يُشحن كما هو</span>
+                  ) : needsDecision(o) ? (
+                    <span className="rounded-full bg-amber-100 px-3 py-1 text-xs text-amber-800">بانتظار قرارك</span>
+                  ) : null}
+                  {o.shipping ? (
+                    <span className="rounded-full bg-neutral-100 px-3 py-1 text-xs text-neutral-700">الشحن: {o.shipping.label}</span>
+                  ) : null}
                 </div>
               </div>
 
@@ -255,6 +278,18 @@ export default function InternationalOrdersClient() {
                 </div>
               ) : null}
 
+              {o.approval ? (
+                <div className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
+                  وافقت على الشحن بالبيانات الحالية{o.approval.notes ? `: ${o.approval.notes}` : ''}
+                  <div className="mt-1 text-xs text-emerald-600">
+                    {o.approval.by ? `بواسطة ${o.approval.by} · ` : ''}منذ {ageOf(o.approval.at)}
+                  </div>
+                </div>
+              ) : null}
+              {o.shipping?.reason && o.shipping.state !== 'manual_international' ? (
+                <div className="mt-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">محطة الشحن: {o.shipping.reason}</div>
+              ) : null}
+
               {o.hold ? (
                 <div className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">
                   {o.hold.notes || 'موقوف عن الشحن'}
@@ -265,6 +300,29 @@ export default function InternationalOrdersClient() {
               ) : null}
 
               <div className="mt-3 flex flex-wrap gap-2">
+                {o.missing.length > 0 && !o.approval && !(o.hold && !o.hold.ownHold) && o.stage !== 'label_ready' ? (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      setApproveNote('');
+                      setApproving(o);
+                    }}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-sm text-white disabled:opacity-50"
+                  >
+                    {busy === `approve:${o.orderId}` ? <Loader2 className="inline h-4 w-4 animate-spin" /> : 'اشحن كما هو'}
+                  </button>
+                ) : null}
+                {o.approval && o.stage !== 'label_ready' ? (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => setRevoking(o)}
+                    className="rounded-lg border border-neutral-300 px-3 py-1.5 text-sm text-neutral-700 disabled:opacity-50"
+                  >
+                    {busy === `revoke:${o.orderId}` ? <Loader2 className="inline h-4 w-4 animate-spin" /> : 'إلغاء الموافقة'}
+                  </button>
+                ) : null}
                 {!o.shippingInfo?.submittedAt && (!o.shippingInfo || ['pending', 'failed'].includes(o.shippingInfo.status)) ? (
                   <button
                     type="button"
@@ -304,7 +362,7 @@ export default function InternationalOrdersClient() {
                     }}
                     className="rounded-lg border border-rose-300 px-3 py-1.5 text-sm text-rose-700 disabled:opacity-50"
                   >
-                    {busy === `hold:${o.orderId}` ? <Loader2 className="inline h-4 w-4 animate-spin" /> : 'إيقاف الطلب'}
+                    {busy === `hold:${o.orderId}` ? <Loader2 className="inline h-4 w-4 animate-spin" /> : 'لا تشحن (إيقاف الطلب)'}
                   </button>
                 )}
               </div>
@@ -360,6 +418,52 @@ export default function InternationalOrdersClient() {
           const order = messaging;
           setMessaging(null);
           post({ action: 'send_message', orderId: order.orderId }, `send:${order.orderId}`, 'أُرسلت الرسالة');
+        }}
+      />
+
+      <ConfirmationDialog
+        open={approving !== null}
+        title={approving ? `شحن الطلب #${approving.orderNumber} كما هو` : ''}
+        message={
+          approving
+            ? `سيُشحن بالبيانات الحالية رغم: ${approving.missing.map((m) => MISSING[m] ?? m).join('، ')}. تُطلب البوليصة من سلة فور تجهيزه${
+                approving.shippingInfo?.holdActive ? '، ويخرج من حالة «بانتظار استكمال بيانات الشحن»' : ''
+              }.`
+            : ''
+        }
+        content={
+          <textarea
+            value={approveNote}
+            onChange={(e) => setApproveNote(e.target.value)}
+            rows={2}
+            maxLength={500}
+            placeholder="ملاحظة (اختياري): مثال: تواصلت مع العميلة وأكدت العنوان"
+            className="w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm"
+          />
+        }
+        confirmLabel="اشحن كما هو"
+        cancelLabel="تراجع"
+        onCancel={() => setApproving(null)}
+        onConfirm={() => {
+          if (!approving) return;
+          const order = approving;
+          setApproving(null);
+          post({ action: 'approve', orderId: order.orderId, notes: approveNote }, `approve:${order.orderId}`, 'تمت الموافقة على الشحن');
+        }}
+      />
+
+      <ConfirmationDialog
+        open={revoking !== null}
+        title={revoking ? `إلغاء موافقة الطلب #${revoking.orderNumber}` : ''}
+        message="سينتظر الطلب عند الشحن مرة أخرى حتى تقرري. إن كانت البوليصة طُلبت من سلة فلن تُلغى."
+        confirmLabel="إلغاء الموافقة"
+        cancelLabel="تراجع"
+        onCancel={() => setRevoking(null)}
+        onConfirm={() => {
+          if (!revoking) return;
+          const order = revoking;
+          setRevoking(null);
+          post({ action: 'revoke_approval', orderId: order.orderId }, `revoke:${order.orderId}`, 'أُلغيت الموافقة');
         }}
       />
 

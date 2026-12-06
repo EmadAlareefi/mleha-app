@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { log } from '@/app/lib/logger';
 import { BIG_PICKUP_THRESHOLD_RANGE } from '@/app/lib/shipping/pickup';
+import { DEFAULT_INTERNATIONAL_AUTO_COURIERS } from '@/app/lib/shipping/rules';
 
 /**
  * Shipping settings, stored in the Settings table and read through a short
@@ -12,16 +13,28 @@ export type ShippingSettings = {
   precreateEnabled: boolean;
   /** Parcels expected for one carrier at which the dashboard says «call them for a big truck». */
   bigPickupThreshold: number;
+  /** International couriers whose waybill is made here (comma list, partial match on the order's courier name). */
+  internationalAutoCouriers: string[];
 };
 
 export const SHIPPING_SETTING_KEYS = {
   precreateEnabled: 'shipping.precreate_enabled',
   bigPickupThreshold: 'shipping.big_pickup_threshold',
+  internationalAutoCouriers: 'shipping.international_auto_couriers',
 } as const;
 
 export const DEFAULT_SHIPPING_SETTINGS: ShippingSettings = {
   precreateEnabled: false,
   bigPickupThreshold: BIG_PICKUP_THRESHOLD_RANGE.default,
+  internationalAutoCouriers: DEFAULT_INTERNATIONAL_AUTO_COURIERS,
+};
+
+const parseCourierList = (value: string | undefined) => {
+  if (value === undefined) return DEFAULT_INTERNATIONAL_AUTO_COURIERS;
+  return value
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 };
 
 const parseThreshold = (value: string | undefined) => {
@@ -39,6 +52,7 @@ export function parseShippingSettings(values: Record<string, string | undefined>
   return {
     precreateEnabled: isOn(values[SHIPPING_SETTING_KEYS.precreateEnabled]),
     bigPickupThreshold: parseThreshold(values[SHIPPING_SETTING_KEYS.bigPickupThreshold]),
+    internationalAutoCouriers: parseCourierList(values[SHIPPING_SETTING_KEYS.internationalAutoCouriers]),
   };
 }
 
@@ -53,6 +67,12 @@ export function sanitizeShippingSettingsPatch(patch: Record<string, unknown>): P
     threshold <= BIG_PICKUP_THRESHOLD_RANGE.max
   ) {
     result.bigPickupThreshold = threshold;
+  }
+  const couriers = patch.internationalAutoCouriers;
+  if (Array.isArray(couriers) && couriers.length <= 20 && couriers.every((entry) => typeof entry === 'string')) {
+    result.internationalAutoCouriers = couriers
+      .map((entry) => entry.replace(/[,،]/g, ' ').trim().slice(0, 60))
+      .filter(Boolean);
   }
   return result;
 }
@@ -79,13 +99,13 @@ export async function getShippingSettings(options: { fresh?: boolean } = {}): Pr
 }
 
 export async function updateShippingSettings(patch: Partial<ShippingSettings>): Promise<ShippingSettings> {
-  const entries = Object.entries(patch) as Array<[keyof ShippingSettings, boolean | number]>;
+  const entries = Object.entries(patch) as Array<[keyof ShippingSettings, boolean | number | string[]]>;
   await prisma.$transaction(
     entries.map(([field, value]) =>
       prisma.settings.upsert({
         where: { key: SHIPPING_SETTING_KEYS[field] },
-        create: { key: SHIPPING_SETTING_KEYS[field], value: String(value), description: `Shipping: ${field}` },
-        update: { value: String(value) },
+        create: { key: SHIPPING_SETTING_KEYS[field], value: Array.isArray(value) ? value.join(',') : String(value), description: `Shipping: ${field}` },
+        update: { value: Array.isArray(value) ? value.join(',') : String(value) },
       }),
     ),
   );

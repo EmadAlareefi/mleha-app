@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   decideCreate,
+  courierAllowed,
+  decideInternationalShip,
   decidePrint,
   extractLabelUrl,
   initialState,
@@ -24,7 +26,41 @@ test('routeMethod: international, local agent, courier', () => {
 test('initialState per method', () => {
   assert.equal(initialState('salla'), 'queued');
   assert.equal(initialState('local'), 'needs_agent');
-  assert.equal(initialState('international'), 'manual_international');
+  // International orders get their waybill from Salla too; the worker checks the data first.
+  assert.equal(initialState('international'), 'queued');
+});
+
+test('decideInternationalShip: complete data or a staff approval', () => {
+  assert.deepEqual(decideInternationalShip({ missing: [], approved: false }), { ship: true });
+  assert.deepEqual(decideInternationalShip({ missing: ['name'], approved: true }), { ship: true });
+  const waiting = decideInternationalShip({ missing: ['name', 'street'], approved: false });
+  assert.equal(waiting.ship, false);
+  assert.match(waiting.ship ? '' : waiting.reason, /الاسم غير ثلاثي، الشارع ناقص/);
+  assert.match(waiting.ship ? '' : waiting.reason, /بانتظار قرار مسؤول الطلبات الدولية/);
+});
+
+test('decideInternationalShip: only couriers that return a label', () => {
+  const autoCouriers = ['DHL Express', 'أرامكس'];
+  assert.deepEqual(decideInternationalShip({ missing: [], approved: false, courier: 'DHL Express', autoCouriers }), { ship: true });
+  assert.deepEqual(decideInternationalShip({ missing: [], approved: false, courier: 'أرامكس - شحن دولي', autoCouriers }), { ship: true });
+  const trek = decideInternationalShip({ missing: [], approved: false, courier: 'تريك', autoCouriers });
+  assert.equal(trek.ship, false);
+  assert.match(trek.ship ? '' : trek.reason, /تريك/);
+  // Missing data is reported first: that is the decision staff can make.
+  const both = decideInternationalShip({ missing: ['name'], approved: false, courier: 'تريك', autoCouriers });
+  assert.match(both.ship ? '' : both.reason, /بيانات الشحن ناقصة/);
+  // An empty list turns automatic international waybills off.
+  assert.equal(decideInternationalShip({ missing: [], approved: false, courier: 'DHL Express', autoCouriers: [] }).ship, false);
+  assert.equal(courierAllowed('dhl express', ['DHL']), true);
+  assert.equal(courierAllowed(null, ['DHL']), false);
+});
+
+test('international auto couriers setting', () => {
+  assert.deepEqual(parseShippingSettings({}).internationalAutoCouriers, ['DHL Express', 'أرامكس']);
+  assert.deepEqual(parseShippingSettings({ 'shipping.international_auto_couriers': 'DHL Express, تريك' }).internationalAutoCouriers, ['DHL Express', 'تريك']);
+  assert.deepEqual(parseShippingSettings({ 'shipping.international_auto_couriers': '' }).internationalAutoCouriers, []);
+  assert.deepEqual(sanitizeShippingSettingsPatch({ internationalAutoCouriers: [' DHL ', ''] }).internationalAutoCouriers, ['DHL']);
+  assert.equal(sanitizeShippingSettingsPatch({ internationalAutoCouriers: 'DHL' }).internationalAutoCouriers, undefined);
 });
 
 test('decideCreate: compare-and-set before asking Salla', () => {
@@ -87,10 +123,11 @@ test('backoff grows and honours Retry-After', () => {
 });
 
 test('settings parse and sanitize', () => {
-  assert.deepEqual(parseShippingSettings({}), { precreateEnabled: false, bigPickupThreshold: 50 });
+  const couriers = ['DHL Express', 'أرامكس'];
+  assert.deepEqual(parseShippingSettings({}), { precreateEnabled: false, bigPickupThreshold: 50, internationalAutoCouriers: couriers });
   assert.deepEqual(
     parseShippingSettings({ 'shipping.precreate_enabled': '1', 'shipping.big_pickup_threshold': '80' }),
-    { precreateEnabled: true, bigPickupThreshold: 80 },
+    { precreateEnabled: true, bigPickupThreshold: 80, internationalAutoCouriers: couriers },
   );
   assert.equal(parseShippingSettings({ 'shipping.big_pickup_threshold': 'abc' }).bigPickupThreshold, 50);
   assert.equal(parseShippingSettings({ 'shipping.big_pickup_threshold': '2' }).bigPickupThreshold, 5);

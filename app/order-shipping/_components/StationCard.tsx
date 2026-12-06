@@ -45,11 +45,13 @@ function stateTone(view: StationView): { tone: string; title: string; detail: st
     case 'needs_agent':
       return { tone: 'border-blue-500 bg-blue-50 text-blue-900', title: '🛵 توصيل محلي', detail: 'اختر المندوب لطباعة الملصق' };
     case 'manual_international':
-      return {
-        tone: 'border-violet-500 bg-violet-50 text-violet-900',
-        title: '🌍 طلب دولي — DHL',
-        detail: 'اطبع الفاتورة التجارية، وأنشئ شحنة DHL في سلة؛ تُطبع البوليصة هنا عند وصولها',
-      };
+      return view.task?.blockReason
+        ? { tone: 'border-amber-500 bg-amber-50 text-amber-900', title: '⏸ طلب دولي — بيانات الشحن ناقصة', detail: view.task.blockReason }
+        : {
+            tone: 'border-violet-500 bg-violet-50 text-violet-900',
+            title: '🌍 طلب دولي',
+            detail: 'اضغط «إنشاء الشحنة الآن»؛ تُطبع البوليصة والفاتورة التجارية هنا عند وصولها',
+          };
     case 'cancelled':
       return { tone: 'border-slate-400 bg-slate-100 text-slate-800', title: 'أُغلقت مهمة الشحن', detail: null };
     default:

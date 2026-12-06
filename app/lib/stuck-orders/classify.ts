@@ -47,7 +47,7 @@ export const TASK_STATE_LABELS: Record<string, string> = {
   label_ready: 'البوليصة جاهزة ولم تُطبع',
   printed: 'طُبعت البوليصة',
   needs_agent: 'توصيل محلي بانتظار اختيار المندوب',
-  manual_international: 'طلب دولي بانتظار شحنه يدوياً',
+  manual_international: 'طلب دولي بانتظار قرار البيانات الناقصة',
   blocked: 'موقوف في محطة الشحن',
   failed: 'فشل إنشاء الشحنة',
   cancelled: 'أُغلقت مهمة الشحن',

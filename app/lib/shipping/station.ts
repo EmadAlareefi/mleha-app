@@ -9,12 +9,12 @@ import { STATUS_IDS } from '@/SALLA_ORDER_STATUSES';
 import { loadLocations } from '@/app/lib/order-prep/locations';
 import { buildPrepOrder } from '@/app/lib/order-prep/payload';
 import { getShippingCompanyName } from '@/app/lib/shipping-company';
-import { canRetryAtStation, decidePrint, normalizeCode, STATE_LABELS, type ShippingState } from './rules';
+import { canRetryAtStation, decidePrint, normalizeCode, SALLA_CREATED_METHODS, STATE_LABELS, type ShippingState } from './rules';
 import { printLabelUrl, resolveLabelPrinter } from './printing';
 import { ensureShippingTask, MERCHANT_ID, methodForOrder } from './tasks';
 import { findOrderTestCoupon, getTestCouponCodes, matchTestCoupon, TEST_ORDER_MESSAGE } from '@/app/lib/test-coupons';
 import type { StationError, StationView } from './types';
-import { processShippingTask } from './worker';
+import { internationalShipDecision, processShippingTask } from './worker';
 
 /**
  * The shipping station's server side: find an order from a scan, build its
@@ -148,7 +148,7 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
           printedByName: task.printedByName,
           labelReadyAt: iso(task.labelReadyAt),
           creatingAt: iso(task.creatingAt),
-          canRetry: task.method === 'salla' && canRetryAtStation({ state: task.state, creatingAt: task.creatingAt }),
+          canRetry: SALLA_CREATED_METHODS.includes(task.method as never) && canRetryAtStation({ state: task.state, creatingAt: task.creatingAt }),
         }
       : null,
     order: { ...card, shippingCompany: card.shippingCompany ?? getShippingCompanyName(order.rawOrder) },
@@ -176,7 +176,7 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
   const kickTaskId =
     !testCoupon &&
     task &&
-    task.method === 'salla' &&
+    SALLA_CREATED_METHODS.includes(task.method as never) &&
     task.state === 'queued' &&
     (task.attempts === 0 || task.nextAttemptAt.getTime() <= Date.now()) &&
     (!task.lockedUntil || task.lockedUntil.getTime() < Date.now())
@@ -295,9 +295,16 @@ export async function createNowForStation(orderId: string): Promise<Result<null>
   if (await findOrderTestCoupon(MERCHANT_ID, orderId)) return fail(409, 'test_order', TEST_ORDER_MESSAGE);
   const task = await ensureShippingTask(orderId, 'manual');
   if (!task) return fail(404, 'not_found', 'لم يتم العثور على الطلب');
-  if (task.method !== 'salla') return fail(409, 'wrong_method', 'هذا الطلب لا يُشحن عبر شركات سلة');
+  if (!SALLA_CREATED_METHODS.includes(task.method as never)) {
+    return fail(409, 'wrong_method', 'هذا الطلب لا يُشحن عبر شركات سلة');
+  }
+  if (task.method === 'international' && task.state === 'manual_international') {
+    const decision = await internationalShipDecision(MERCHANT_ID, orderId);
+    if (!decision.ship) return fail(409, 'needs_review', decision.reason);
+  }
   const late = canRetryAtStation({ state: task.state, creatingAt: task.creatingAt });
-  if (task.state !== 'queued' && !late) {
+  const reviewed = task.state === 'manual_international';
+  if (task.state !== 'queued' && !late && !reviewed) {
     return { ok: true, value: null, message: STATE_LABELS[task.state as ShippingState] };
   }
   const now = new Date();
@@ -324,6 +331,7 @@ export async function createNowForStation(orderId: string): Promise<Result<null>
     created: 'أُعيد طلب الشحنة من سلة — تُطبع فور وصولها',
     adopted: 'وُجدت البوليصة في سلة',
     blocked: 'تعذر الطلب — راجع السبب',
+    needs_review: 'بيانات الشحن ناقصة — بانتظار قرار مسؤول الطلبات الدولية',
     retry: 'تعذر الاتصال بسلة — ستُعاد المحاولة تلقائياً',
   };
   return { ok: true, value: null, message: messages[outcome] };

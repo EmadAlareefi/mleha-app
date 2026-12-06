@@ -280,8 +280,8 @@ export async function getCompanyBacklog(startOfDay: Date): Promise<CompanyBacklo
 export async function retryShippingTask(taskId: string) {
   const task = await prisma.shippingTask.findUnique({ where: { id: taskId } });
   if (!task) return { ok: false as const, message: 'المهمة غير موجودة' };
-  if (task.method !== 'salla') {
-    const state = task.method === 'local' ? 'needs_agent' : 'manual_international';
+  if (task.method === 'local') {
+    const state = 'needs_agent';
     await prisma.shippingTask.update({
       where: { id: taskId },
       data: { state, blockReason: null, lastError: null, lockedUntil: null },

@@ -104,6 +104,12 @@ export function SettingsView({
               disabled={busy === 'ship-settings'}
               onSave={(value) => onShippingSetting({ bigPickupThreshold: value })}
             />
+            <InternationalCouriers
+              key={shipping.settings.internationalAutoCouriers.join(',')}
+              value={shipping.settings.internationalAutoCouriers}
+              disabled={busy === 'ship-settings'}
+              onSave={(value) => onShippingSetting({ internationalAutoCouriers: value })}
+            />
           </div>
         )}
       </Panel>
@@ -179,6 +185,43 @@ function PickupThreshold({ value, disabled, onSave }: { value: number; disabled:
             onChange={(event) => setDraft(event.target.value)}
             className={cn(field, 'max-w-32', !valid && 'border-rose-300')}
           />
+          <button
+            type="submit"
+            disabled={disabled || !dirty}
+            className="rounded-xl bg-[var(--lv-strong)] px-4 text-sm font-bold text-[var(--lv-strong-ink)] transition disabled:opacity-40"
+          >
+            حفظ
+          </button>
+        </div>
+      </label>
+    </form>
+  );
+}
+
+/** International couriers whose waybill the system makes (others stay manual in Salla). */
+function InternationalCouriers({ value, disabled, onSave }: { value: string[]; disabled: boolean; onSave: (value: string[]) => void }) {
+  const [draft, setDraft] = useState(value.join('، '));
+  const parsed = draft
+    .split(/[,،]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const dirty = parsed.join(',') !== value.join(',');
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (dirty) onSave(parsed);
+      }}
+      className="rounded-xl border border-[var(--lv-line)] bg-[var(--lv-card)] p-3"
+    >
+      <label className="block space-y-1.5 text-sm">
+        <span className="font-bold">شركات الشحن الدولي التلقائية</span>
+        <span className="block text-xs text-[var(--lv-muted)]">
+          تُنشأ بوليصة الطلب الدولي تلقائيًا إذا كانت شركة الشحن في سلة من هذه القائمة (تفصل بينها فاصلة). غيرها يُشحن يدويًا
+          من سلة. اتركها فارغة لإيقاف الإنشاء التلقائي للطلبات الدولية.
+        </span>
+        <div className="flex gap-2">
+          <input value={draft} onChange={(event) => setDraft(event.target.value)} className={field} placeholder="DHL Express، أرامكس" />
           <button
             type="submit"
             disabled={disabled || !dirty}

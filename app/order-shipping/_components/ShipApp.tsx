@@ -210,6 +210,28 @@ export default function ShipApp({ userName, isSupervisor }: { userName: string; 
     void lookup({ code });
   };
 
+  const printInvoice = async () => {
+    if (!view) return;
+    setBusy('invoice');
+    try {
+      const { response, data } = await callJson('/api/invoices/print', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId: view.orderId, orderNumber: view.orderNumber, forceInternational: true, allowDomestic: false }),
+      });
+      setBanner(
+        response.ok && data?.success !== false
+          ? { tone: 'success', text: 'أُرسلت الفاتورة التجارية للطابعة' }
+          : { tone: 'error', text: data?.error || 'تعذر طباعة الفاتورة' },
+      );
+    } catch {
+      setBanner({ tone: 'error', text: 'تعذر الاتصال' });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const showInvoice = Boolean(view && view.method === 'international' && !view.flags.testCoupon && !view.flags.doNotShip);
+
   const primary = (() => {
     if (!view) return null;
     if (view.flags.testCoupon) return { label: 'طلب اختبار — لا تشحن', disabled: true, onClick: () => undefined };
@@ -235,36 +257,17 @@ export default function ShipApp({ userName, isSupervisor }: { userName: string; 
       case 'needs_agent':
         return { label: '🛵 اختر المندوب', disabled: false, onClick: () => setAgentOpen(true) };
       case 'manual_international':
+        if (view.task?.blockReason) return { label: '⏸ بيانات ناقصة — بانتظار القرار', disabled: true, onClick: () => undefined };
         return {
-          label: '🧾 طباعة الفاتورة التجارية',
+          label: 'إنشاء الشحنة الآن',
           disabled: false,
-          onClick: () =>
-            void (async () => {
-              setBusy('invoice');
-              try {
-                const { response, data } = await callJson('/api/invoices/print', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ orderId: view.orderId, orderNumber: view.orderNumber, forceInternational: true, allowDomestic: false }),
-                });
-                setBanner(
-                  response.ok && data?.success !== false
-                    ? { tone: 'success', text: 'أُرسلت الفاتورة التجارية للطابعة' }
-                    : { tone: 'error', text: data?.error || 'تعذر طباعة الفاتورة' },
-                );
-              } catch {
-                setBanner({ tone: 'error', text: 'تعذر الاتصال' });
-              } finally {
-                setBusy(null);
-              }
-            })(),
+          onClick: () => void runAction('create', '/api/shipping-v2/create-now', { orderId: view.orderId }),
         };
       case 'blocked':
       case 'cancelled':
         return { label: 'الطلب موقوف', disabled: true, onClick: () => undefined };
       default:
         if (view.method === 'local') return { label: '🛵 اختر المندوب', disabled: false, onClick: () => setAgentOpen(true) };
-        if (view.method === 'international') return { label: 'طلب دولي — لا يُنشأ هنا', disabled: true, onClick: () => undefined };
         return {
           label: view.prep.packed ? '⏳ جاري التحضير…' : 'إنشاء الشحنة الآن',
           disabled: view.prep.packed,
@@ -363,6 +366,16 @@ export default function ShipApp({ userName, isSupervisor }: { userName: string; 
             >
               <AlertTriangle className="h-5 w-5" /> مشكلة
             </button>
+            {showInvoice && (
+              <button
+                type="button"
+                onClick={() => void printInvoice()}
+                disabled={busy !== null}
+                className="flex h-16 w-24 shrink-0 flex-col items-center justify-center rounded-2xl border-2 border-violet-300 text-sm font-bold text-violet-700 disabled:opacity-40"
+              >
+                {busy === 'invoice' ? <Loader2 className="h-5 w-5 animate-spin" /> : <span className="text-lg">🧾</span>} الفاتورة
+              </button>
+            )}
             <button
               type="button"
               onClick={primary.onClick}

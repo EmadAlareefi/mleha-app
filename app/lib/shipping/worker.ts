@@ -5,6 +5,8 @@ import { promoLimitBlock } from '@/app/lib/promo-limit';
 import { CUSTOMER_HOLD_MESSAGE, isOrderHeldByCustomer } from '@/app/lib/order-manage/hold';
 import { fetchLiveOrder, refreshMirrorFromLive } from '@/app/lib/order-prep/salla-live';
 import {
+  SALLA_CREATED_METHODS,
+  decideInternationalShip,
   LABEL_GIVE_UP_AFTER_MS,
   LABEL_RECONCILE_AFTER_MS,
   MAX_CREATE_ATTEMPTS,
@@ -16,6 +18,8 @@ import { createShippingPolicy, fetchOutgoingShipment } from './salla-policy';
 import { getShippingSettings } from './settings';
 import { ensureShippingTask, findPackedOrdersWithoutTask } from './tasks';
 import { findOrderTestCoupon, TEST_ORDER_MESSAGE } from '@/app/lib/test-coupons';
+import { extractShippingInfo, findMissingFields } from '@/app/lib/shipping-info/rules';
+import { getShippingCompanyName } from '@/app/lib/shipping-company';
 
 /**
  * The background side of shipping v2: create the Salla shipment for packed
@@ -27,14 +31,49 @@ import { findOrderTestCoupon, TEST_ORDER_MESSAGE } from '@/app/lib/test-coupons'
 const LOCK_MS = 90_000;
 const SALLA_TIMEOUT_MS = 12_000;
 
-export type TaskOutcome = 'created' | 'adopted' | 'waiting' | 'deferred' | 'blocked' | 'retry' | 'failed' | 'skipped';
+export type TaskOutcome =
+  | 'created'
+  | 'adopted'
+  | 'waiting'
+  | 'deferred'
+  | 'blocked'
+  | 'needs_review'
+  | 'retry'
+  | 'failed'
+  | 'skipped';
+
+/**
+ * Is an international order cleared to ship? Reads the mirrored order (kept
+ * fresh by webhooks and the shipping-info write-back) and staff approvals.
+ */
+export async function internationalShipDecision(merchantId: string, orderId: string) {
+  const key = { merchantId_orderId: { merchantId, orderId } };
+  const [order, approval] = await Promise.all([
+    prisma.sallaOrder.findUnique({ where: key, select: { rawOrder: true } }),
+    prisma.internationalShipApproval.findUnique({ where: key, select: { id: true } }),
+  ]);
+  const raw = order?.rawOrder ?? {};
+  const { internationalAutoCouriers } = await getShippingSettings();
+  return decideInternationalShip({
+    missing: findMissingFields(extractShippingInfo(raw)),
+    approved: Boolean(approval),
+    courier: getShippingCompanyName(raw),
+    autoCouriers: internationalAutoCouriers,
+  });
+}
+
+/** Parks an international task until its data is completed or staff decide. */
+async function parkForReview(task: ShippingTask, reason: string): Promise<TaskOutcome> {
+  await release(task, { state: 'manual_international', blockReason: reason.slice(0, 300), lastError: null });
+  return 'needs_review';
+}
 
 async function lockTask(taskId: string, force: boolean): Promise<ShippingTask | null> {
   const now = new Date();
   const rows = await prisma.shippingTask.updateManyAndReturn({
     where: {
       id: taskId,
-      method: 'salla',
+      method: { in: SALLA_CREATED_METHODS },
       state: { in: ['queued', 'creating'] },
       OR: [{ lockedUntil: null }, { lockedUntil: { lt: now } }],
       ...(force ? {} : { nextAttemptAt: { lte: now } }),
@@ -187,6 +226,11 @@ export async function processShippingTask(taskId: string, options: { force?: boo
         fetchLive: false,
       });
       if (promo) return block(task, promo.error || 'تجاوز حد عرض الريال');
+
+      if (task.method === 'international') {
+        const decision = await internationalShipDecision(task.merchantId, task.orderId);
+        if (!decision.ship) return parkForReview(task, decision.reason);
+      }
     }
 
     const [live, existing] = await Promise.all([
@@ -330,9 +374,14 @@ export async function processDueShippingTasks(options: { limit?: number; budgetM
     if (task) created += 1;
   }
 
+  const requeued = await requeueClearedInternationalTasks().catch((error) => {
+    log.warn('Failed to requeue international tasks', { error: error instanceof Error ? error.message : error });
+    return 0;
+  });
+
   const due = await prisma.shippingTask.findMany({
     where: {
-      method: 'salla',
+      method: { in: SALLA_CREATED_METHODS },
       state: { in: ['queued', 'creating'] },
       nextAttemptAt: { lte: new Date() },
       OR: [{ lockedUntil: null }, { lockedUntil: { lt: new Date() } }],
@@ -347,6 +396,7 @@ export async function processDueShippingTasks(options: { limit?: number; budgetM
     waiting: 0,
     deferred: 0,
     blocked: 0,
+    needs_review: 0,
     retry: 0,
     failed: 0,
     skipped: 0,
@@ -360,7 +410,7 @@ export async function processDueShippingTasks(options: { limit?: number; budgetM
       if (task?.lastError === 'salla_rate_limited') break;
     }
   }
-  return { tasksCreated: created, considered: due.length, results };
+  return { tasksCreated: created, requeued, considered: due.length, results };
 }
 
 /**
@@ -370,10 +420,75 @@ export async function processDueShippingTasks(options: { limit?: number; budgetM
 export async function startShippingAfterPack(orderId: string): Promise<void> {
   try {
     const task = await ensureShippingTask(orderId, 'prep');
-    if (task && task.method === 'salla' && task.state === 'queued') {
+    if (task && SALLA_CREATED_METHODS.includes(task.method as never) && task.state === 'queued') {
       await processShippingTask(task.id);
     }
   } catch (error) {
     log.error('Failed to start shipping after pack', { orderId, error: error instanceof Error ? error.message : error });
   }
+}
+
+/**
+ * International tasks waiting in `manual_international` (data incomplete,
+ * no decision, or made before international orders were created here) go
+ * back to the queue once they are cleared: the customer completed the form,
+ * staff approved shipping as is, or the data was fine all along. Tasks the
+ * station already shipped by hand keep their label: the worker adopts it.
+ */
+export async function requeueClearedInternationalTasks(limit = 300): Promise<number> {
+  const waiting = await prisma.shippingTask.findMany({
+    where: { method: 'international', state: 'manual_international' },
+    orderBy: { updatedAt: 'asc' },
+    take: limit,
+    select: { id: true, merchantId: true, orderId: true, blockReason: true },
+  });
+  if (waiting.length === 0) return 0;
+  const orderIds = waiting.map((task) => task.orderId);
+  const [orders, approvals] = await Promise.all([
+    prisma.sallaOrder.findMany({ where: { orderId: { in: orderIds } }, select: { merchantId: true, orderId: true, rawOrder: true } }),
+    prisma.internationalShipApproval.findMany({ where: { orderId: { in: orderIds } }, select: { merchantId: true, orderId: true } }),
+  ]);
+  const { internationalAutoCouriers } = await getShippingSettings();
+  const keyOf = (row: { merchantId: string; orderId: string }) => `${row.merchantId}:${row.orderId}`;
+  const rawOf = new Map(orders.map((order) => [keyOf(order), order.rawOrder]));
+  const approved = new Set(approvals.map(keyOf));
+  let moved = 0;
+  for (const task of waiting) {
+    const raw = rawOf.get(keyOf(task)) ?? {};
+    const decision = decideInternationalShip({
+      missing: findMissingFields(extractShippingInfo(raw)),
+      approved: approved.has(keyOf(task)),
+      courier: getShippingCompanyName(raw),
+      autoCouriers: internationalAutoCouriers,
+    });
+    if (!decision.ship) {
+      if (task.blockReason === decision.reason) continue;
+      await prisma.shippingTask.updateMany({
+        where: { id: task.id, state: 'manual_international' },
+        data: { blockReason: decision.reason.slice(0, 300) },
+      });
+      continue;
+    }
+    const updated = await prisma.shippingTask.updateMany({
+      where: { id: task.id, state: 'manual_international' },
+      data: { state: 'queued', attempts: 0, nextAttemptAt: new Date(), blockReason: null, lastError: null },
+    });
+    moved += updated.count;
+  }
+  return moved;
+}
+
+/** One order's international task back to the queue now, if it is cleared (staff decision). */
+export async function requeueInternationalTask(merchantId: string, orderId: string): Promise<TaskOutcome | null> {
+  const task = await prisma.shippingTask.findUnique({ where: { merchantId_orderId: { merchantId, orderId } } });
+  if (!task || task.method !== 'international') return null;
+  if (task.state === 'manual_international' || task.state === 'blocked') {
+    const decision = await internationalShipDecision(merchantId, orderId);
+    if (!decision.ship) return 'needs_review';
+    await prisma.shippingTask.updateMany({
+      where: { id: task.id, state: task.state },
+      data: { state: 'queued', attempts: 0, nextAttemptAt: new Date(), blockReason: null, lastError: null },
+    });
+  }
+  return processShippingTask(task.id);
 }

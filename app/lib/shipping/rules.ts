@@ -27,9 +27,12 @@ export const LABEL_PENDING_STATES: ShippingState[] = ['queued', 'creating', 'awa
 const LOCAL_COMPANY_PATTERN = /مندوب/;
 
 /**
- * How an order ships: international orders through DHL (made by hand in
- * Salla), our own agents for the "مندوب توصيل" shipping option, everything
- * else through Salla's courier integration (AJEX, SMSA, Aramex).
+ * How an order ships: international orders through the courier on the order
+ * in Salla (DHL Express, تريك, Aramex international), our own agents for the
+ * "مندوب توصيل" shipping option, everything else through Salla's courier
+ * integration (AJEX, SMSA, Aramex). Salla and international orders both get
+ * their waybill from Salla's create_shipping_policy; international ones only
+ * once their shipping data is complete or staff approved shipping as is.
  */
 export function routeMethod(input: { isInternational: boolean; shippingCompany: string | null }): ShippingMethod {
   if (input.isInternational) return 'international';
@@ -39,9 +42,61 @@ export function routeMethod(input: { isInternational: boolean; shippingCompany: 
 
 /** First state of a new task for each method. */
 export function initialState(method: ShippingMethod): ShippingState {
-  if (method === 'international') return 'manual_international';
   if (method === 'local') return 'needs_agent';
   return 'queued';
+}
+
+/** Methods whose waybill the worker asks Salla for. */
+export const SALLA_CREATED_METHODS: ShippingMethod[] = ['salla', 'international'];
+
+export const MISSING_FIELD_LABELS: Record<string, string> = {
+  name: 'الاسم غير ثلاثي',
+  district: 'الحي ناقص',
+  street: 'الشارع ناقص',
+};
+
+export type InternationalShipDecision =
+  | { ship: true }
+  /** Waits in `manual_international` with this reason until data or a decision changes. */
+  | { ship: false; reason: string };
+
+/** International couriers whose waybill Salla returns (seen live: DHL Express, Aramex international). */
+export const DEFAULT_INTERNATIONAL_AUTO_COURIERS = ['DHL Express', 'أرامكس'];
+
+/** Does the order's courier name match one of the configured ones (case-insensitive, partial)? */
+export function courierAllowed(courier: string | null | undefined, allowed: string[]): boolean {
+  const name = (courier ?? '').trim().toLowerCase();
+  if (!name) return false;
+  return allowed.some((entry) => {
+    const wanted = entry.trim().toLowerCase();
+    return wanted.length > 0 && name.includes(wanted);
+  });
+}
+
+/**
+ * May an international order's waybill be made here? Complete data (3-part
+ * name, district, street) or a staff approval to ship it as it is, and a
+ * courier whose label Salla sends back. (تريك, tried live on 2026-12-06,
+ * takes the request but returns no label, so its orders are shipped by hand:
+ * change the courier to DHL in Salla and the order comes back here.)
+ */
+export function decideInternationalShip(input: {
+  missing: string[];
+  approved: boolean;
+  courier?: string | null;
+  autoCouriers?: string[];
+}): InternationalShipDecision {
+  if (input.missing.length > 0 && !input.approved) {
+    const labels = input.missing.map((field) => MISSING_FIELD_LABELS[field] ?? field).join('، ');
+    return { ship: false, reason: `بيانات الشحن ناقصة (${labels}) — بانتظار قرار مسؤول الطلبات الدولية` };
+  }
+  if (input.autoCouriers && !courierAllowed(input.courier, input.autoCouriers)) {
+    return {
+      ship: false,
+      reason: `شركة الشحن «${input.courier || 'غير معروفة'}» لا تُرجع بوليصة لسلة — غيّرها إلى DHL Express في سلة أو أنشئ الشحنة يدويًا`,
+    };
+  }
+  return { ship: true };
 }
 
 const IN_PROGRESS_IDS = [String(STATUS_IDS.IN_PROGRESS), String(STATUS_IDS.IN_PROGRESS_INTERNATIONAL)];
@@ -208,7 +263,7 @@ export const STATE_LABELS: Record<ShippingState, string> = {
   label_ready: 'البوليصة جاهزة',
   printed: 'طُبعت البوليصة',
   needs_agent: 'توصيل محلي — اختر المندوب',
-  manual_international: 'طلب دولي — DHL',
+  manual_international: 'طلب دولي — بانتظار المراجعة',
   blocked: 'موقوف',
   failed: 'فشل إنشاء الشحنة',
   cancelled: 'ملغى',

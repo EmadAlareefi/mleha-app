@@ -1,16 +1,21 @@
 import { prisma } from '@/lib/prisma';
 import { detectInternationalOrder } from '@/app/lib/order-destination';
 import { extractShippingInfo, findMissingFields, type MissingField } from '@/app/lib/shipping-info/rules';
-import { customerPhoneOf, orderNumberOf, sendShippingInfoMessage } from '@/app/lib/shipping-info/service';
+import { customerPhoneOf, orderNumberOf, releaseShippingInfoHold, sendShippingInfoMessage } from '@/app/lib/shipping-info/service';
+import { log } from '@/app/lib/logger';
+import { STATE_LABELS, type ShippingState } from '@/app/lib/shipping/rules';
+import { requeueInternationalTask } from '@/app/lib/shipping/worker';
 
 /**
  * The international-orders review page: an optional extra look at the
  * customer's shipping details before the warehouse ships the order.
  *
- * Nothing waits for this page. An order nobody touches goes through prep and
- * shipping as usual. "Hold" puts an OrderDoNotShipFlag on the order, which the
- * prep queue, the shipping station, the shipment worker and create-shipment
- * already respect, so a held order is neither handed to a packer nor shipped.
+ * Complete orders need nothing from this page: the warehouse packs them and
+ * the shipment worker makes the waybill. An order with a 2-part name or a
+ * missing district/street waits at shipping until staff decide here:
+ * "ship as is" (an InternationalShipApproval row) or "don't ship" (an
+ * OrderDoNotShipFlag, which the prep queue, the shipping station, the
+ * shipment worker and create-shipment already respect).
  */
 
 type AnyRecord = Record<string, any>;
@@ -59,6 +64,10 @@ export type InternationalOrderRow = {
   paymentMethod: string;
   total: string;
   missing: MissingField[];
+  /** Staff let it ship with the data as it is. */
+  approval: { by: string | null; at: string; notes: string | null; missing: string[] } | null;
+  /** Where the shipping station is with it. */
+  shipping: { state: string; label: string; reason: string | null } | null;
   hold: { notes: string; by: string | null; at: string; ownHold: boolean } | null;
   shippingInfo: {
     status: string;
@@ -124,17 +133,21 @@ export async function listInternationalOrders(): Promise<InternationalOrderRow[]
 
   const ids = international.map((order) => order.orderId);
   const where = { merchantId: MERCHANT_ID, orderId: { in: ids } };
-  const [assignments, shipments, flags, requests] = await Promise.all([
+  const [assignments, shipments, flags, requests, approvals, tasks] = await Promise.all([
     prisma.orderPrepAssignment.findMany({ where, select: { orderId: true, status: true, user: { select: { name: true } } } }),
     prisma.sallaShipment.findMany({ where, select: { orderId: true, trackingNumber: true } }),
     prisma.orderDoNotShipFlag.findMany({ where, select: { orderId: true, notes: true, createdByName: true, createdAt: true } }),
     prisma.shippingInfoRequest.findMany({ where, select: { orderId: true, status: true, holdActive: true, sentAt: true, reminderSentAt: true, sendError: true, submittedAt: true } }),
+    prisma.internationalShipApproval.findMany({ where, select: { orderId: true, createdByName: true, createdAt: true, notes: true, missingFields: true } }),
+    prisma.shippingTask.findMany({ where, select: { orderId: true, state: true, blockReason: true, lastError: true } }),
   ]);
   const byOrder = <T extends { orderId: string }>(rows: T[]) => new Map(rows.map((row) => [row.orderId, row]));
   const assignmentOf = byOrder(assignments);
   const shipmentOf = byOrder(shipments);
   const flagOf = byOrder(flags);
   const requestOf = byOrder(requests);
+  const approvalOf = byOrder(approvals);
+  const taskOf = byOrder(tasks);
 
   return international.map((order) => {
     const details = shippingDetails(order.rawOrder);
@@ -143,6 +156,8 @@ export async function listInternationalOrders(): Promise<InternationalOrderRow[]
     const shipment = shipmentOf.get(order.orderId);
     const flag = flagOf.get(order.orderId);
     const request = requestOf.get(order.orderId);
+    const approval = approvalOf.get(order.orderId);
+    const task = taskOf.get(order.orderId);
     const stage: Stage = shipment
       ? 'label_ready'
       : assignment?.status === 'completed'
@@ -178,6 +193,16 @@ export async function listInternationalOrders(): Promise<InternationalOrderRow[]
       paymentMethod: details.paymentMethod,
       total: details.total,
       missing: findMissingFields({ name: details.receiverName, district: info.district, street: info.street }),
+      approval: approval
+        ? { by: approval.createdByName, at: approval.createdAt.toISOString(), notes: approval.notes, missing: approval.missingFields }
+        : null,
+      shipping: task
+        ? {
+            state: task.state,
+            label: STATE_LABELS[task.state as ShippingState] ?? task.state,
+            reason: task.state === 'blocked' || task.state === 'manual_international' ? task.blockReason : task.state === 'failed' ? task.lastError : null,
+          }
+        : null,
       hold: flag
         ? {
             notes: flag.notes ?? '',
@@ -218,6 +243,8 @@ export async function holdInternationalOrder(
     where: { merchantId_orderId: { merchantId: MERCHANT_ID, orderId: input.orderId } },
   });
   if (existing) return { ok: false, error: 'الطلب موقوف عن الشحن مسبقًا' };
+  // "Don't ship" replaces an earlier "ship as is".
+  await prisma.internationalShipApproval.deleteMany({ where: { merchantId: MERCHANT_ID, orderId: input.orderId } });
   await prisma.orderDoNotShipFlag.create({
     data: {
       merchantId: MERCHANT_ID,
@@ -288,4 +315,71 @@ export async function sendCompletionMessage(orderId: string): Promise<{ ok: bool
   }
   const result = await sendShippingInfoMessage(request.id);
   return result.sent ? { ok: true } : { ok: false, error: result.error ?? 'تعذر الإرسال' };
+}
+
+/**
+ * Staff decision: ship the order with the data it has (2-part name, missing
+ * district or street). Lifts this page's own hold and the automatic
+ * shipping-info hold, then sends the order's waiting shipment to Salla.
+ */
+export async function approveInternationalOrder(
+  input: { orderId: string; notes?: string | null },
+  actor: Actor,
+): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const key = { merchantId_orderId: { merchantId: MERCHANT_ID, orderId: input.orderId } };
+  const order = await prisma.sallaOrder.findUnique({
+    where: key,
+    select: { orderId: true, orderNumber: true, referenceId: true, rawOrder: true },
+  });
+  if (!order) return { ok: false, error: 'الطلب غير موجود' };
+
+  const flag = await prisma.orderDoNotShipFlag.findUnique({ where: key });
+  if (flag && !(flag.notes ?? '').startsWith(INTERNATIONAL_HOLD_PREFIX)) {
+    return { ok: false, error: 'الطلب موقوف من صفحة أخرى، يُزال الإيقاف من صفحة البحث عن الطلبات أولًا' };
+  }
+
+  const details = shippingDetails(order.rawOrder);
+  const missing = findMissingFields({ name: details.receiverName, district: details.info.district, street: details.info.street });
+  const notes = input.notes?.trim().slice(0, 500) || null;
+  await prisma.internationalShipApproval.upsert({
+    where: key,
+    create: {
+      merchantId: MERCHANT_ID,
+      orderId: order.orderId,
+      orderNumber: order.referenceId || order.orderNumber || null,
+      missingFields: missing,
+      notes,
+      createdById: actor.id,
+      createdByName: actor.name,
+    },
+    update: { missingFields: missing, notes, createdById: actor.id, createdByName: actor.name, createdAt: new Date() },
+  });
+  if (flag) await prisma.orderDoNotShipFlag.delete({ where: key });
+
+  const request = await prisma.shippingInfoRequest.findUnique({ where: key, select: { id: true, holdActive: true } });
+  if (request?.holdActive) {
+    const released = await releaseShippingInfoHold(request.id, actor.name || actor.username || 'international-orders');
+    if (!released.ok) {
+      log.warn('International orders: shipping-info hold not released', { orderId: order.orderId, error: released.error });
+      return { ok: true, message: 'تمت الموافقة، لكن تعذر إخراج الطلب من حالة «بانتظار استكمال بيانات الشحن» في سلة — غيّريها يدويًا' };
+    }
+  }
+
+  const outcome = await requeueInternationalTask(MERCHANT_ID, order.orderId).catch((error) => {
+    log.warn('International orders: requeue after approval failed', { orderId: order.orderId, error: error instanceof Error ? error.message : error });
+    return null;
+  });
+  const message =
+    outcome === 'created'
+      ? 'تمت الموافقة وطُلبت البوليصة من سلة'
+      : outcome === 'blocked'
+        ? 'تمت الموافقة، لكن محطة الشحن أوقفت الطلب — راجعي السبب'
+        : 'تمت الموافقة — يُشحن الطلب بعد تجهيزه';
+  return { ok: true, message };
+}
+
+/** Takes back a "ship as is": the order waits at shipping again (unless its waybill was already made). */
+export async function revokeInternationalApproval(orderId: string): Promise<{ ok: boolean; error?: string }> {
+  await prisma.internationalShipApproval.deleteMany({ where: { merchantId: MERCHANT_ID, orderId } });
+  return { ok: true };
 }

@@ -1709,6 +1709,24 @@ model OrderDoNotShipFlag {
   @@index([trackingNumber])
 }
 
+/// Staff on /international-orders let an international order with a
+/// 2-part name or a missing district/street ship as it is. Without this row
+/// such an order waits at shipping; "don't ship" is an OrderDoNotShipFlag.
+model InternationalShipApproval {
+  id            String   @id @default(cuid())
+  merchantId    String
+  orderId       String
+  orderNumber   String?
+  /// What was missing when it was approved (name | district | street).
+  missingFields String[]
+  notes         String?  @db.Text
+  createdById   String?
+  createdByName String?
+  createdAt     DateTime @default(now())
+
+  @@unique([merchantId, orderId])
+}
+
 model Warehouse {
   id          String   @id @default(cuid())
   name        String

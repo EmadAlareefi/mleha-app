@@ -5,7 +5,9 @@ import { getAuditUser } from '@/app/lib/audit';
 import { hasServiceAccess } from '@/app/lib/service-access';
 import { log } from '@/app/lib/logger';
 import {
+  approveInternationalOrder,
   holdInternationalOrder,
+  revokeInternationalApproval,
   listInternationalOrders,
   releaseInternationalOrder,
   sendCompletionMessage,
@@ -36,7 +38,10 @@ export async function GET() {
   }
 }
 
-/** POST { action: 'hold', orderId, reason } | { action: 'release' | 'send_message', orderId }. */
+/**
+ * POST { action: 'hold', orderId, reason } | { action: 'approve', orderId, notes? }
+ *   | { action: 'release' | 'revoke_approval' | 'send_message', orderId }.
+ */
 export async function POST(request: Request) {
   const auth = await requireUser();
   if ('response' in auth) return auth.response;
@@ -52,6 +57,19 @@ export async function POST(request: Request) {
         { id: actor.id, name: actor.name || null, username: actor.username || null },
       );
       log.info('International orders: hold', { orderId, by: actor.name, ok: result.ok });
+      return NextResponse.json({ success: result.ok, error: result.error }, { status: result.ok ? 200 : 400 });
+    }
+    if (body.action === 'approve') {
+      const result = await approveInternationalOrder(
+        { orderId, notes: typeof body.notes === 'string' ? body.notes : null },
+        { id: actor.id, name: actor.name || null, username: actor.username || null },
+      );
+      log.info('International orders: ship as is', { orderId, by: actor.name, ok: result.ok });
+      return NextResponse.json({ success: result.ok, error: result.error, message: result.message }, { status: result.ok ? 200 : 400 });
+    }
+    if (body.action === 'revoke_approval') {
+      const result = await revokeInternationalApproval(orderId);
+      log.info('International orders: ship-as-is revoked', { orderId, by: actor.name });
       return NextResponse.json({ success: result.ok, error: result.error }, { status: result.ok ? 200 : 400 });
     }
     if (body.action === 'release') {
