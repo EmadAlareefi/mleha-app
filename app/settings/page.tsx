@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Switch } from '@/components/ui/switch';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Input } from '@/components/ui/input';
 
 type ReleaseTrigger = 'inspection' | 'pickup';
 
@@ -37,6 +38,8 @@ export default function SettingsPage() {
   const [zokoWebhookProcessingEnabled, setZokoWebhookProcessingEnabled] = useState(true);
   const [exchangeOrdersEnabled, setExchangeOrdersEnabled] = useState(true);
   const [releaseTrigger, setReleaseTrigger] = useState<ReleaseTrigger>('inspection');
+  // Hours a paid replacement may stay held before it is cancelled; '' or 0 = never.
+  const [holdMaxHours, setHoldMaxHours] = useState('0');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -47,12 +50,18 @@ export default function SettingsPage() {
     setError('');
 
     try {
-      const [multipleResponse, zokoResponse, exchangeOrdersResponse, releaseTriggerResponse] = await Promise.all([
+      const [multipleResponse, zokoResponse, exchangeOrdersResponse, releaseTriggerResponse, holdMaxHoursResponse] = await Promise.all([
         fetch('/api/settings?key=allow_multiple_return_requests'),
         fetch('/api/settings?key=zoko_webhook_processing_enabled'),
         fetch('/api/settings?key=returns_exchange_orders_enabled'),
         fetch('/api/settings?key=returns_exchange_release_trigger'),
+        fetch('/api/settings?key=returns_exchange_hold_max_hours'),
       ]);
+
+      if (holdMaxHoursResponse.ok) {
+        const holdMaxHoursData = await holdMaxHoursResponse.json();
+        setHoldMaxHours(holdMaxHoursData.setting?.value || '0');
+      }
 
       // Not saved yet = after inspection (the default).
       if (releaseTriggerResponse.ok) {
@@ -94,10 +103,21 @@ export default function SettingsPage() {
     e.preventDefault();
     setError('');
     setSuccess('');
+    const hours = holdMaxHours.trim() === '' ? 0 : Number(holdMaxHours);
+    if (!Number.isInteger(hours) || hours < 0 || hours > 1440) {
+      setError('مدة حجز الطلب البديل يجب أن تكون عدد ساعات صحيحاً بين 0 و1440 (0 = بدون إلغاء).');
+      return;
+    }
     setSaving(true);
 
     try {
       const requests = [
+        {
+          key: 'returns_exchange_hold_max_hours',
+          value: String(hours),
+          description: 'عدد الساعات التي يبقى فيها الطلب البديل المدفوع على «تحت المراجعة حجز قطع» قبل إلغائه إذا لم تستلم شركة الشحن القطعة المرتجعة (0 = بدون إلغاء)',
+          errorMessage: 'فشل حفظ مدة حجز الطلب البديل',
+        },
         {
           key: 'allow_multiple_return_requests',
           value: allowMultipleRequests.toString(),
@@ -219,6 +239,32 @@ export default function SettingsPage() {
                     </label>
                   ))}
                 </RadioGroup>
+              </Field>
+              <Field className="rounded-lg border p-4">
+                <div>
+                  <FieldLabel htmlFor="holdMaxHours">مدة حجز الطلب البديل قبل إلغائه (بالساعات)</FieldLabel>
+                  <FieldDescription>
+                    إذا بقي الطلب البديل المدفوع على «تحت المراجعة حجز قطع» هذه المدة ولم تستلم شركة الشحن القطعة المرتجعة من العميل،
+                    يُلغى في سلة (يعود المخزون)، ويتحول الاستبدال إلى كوبون، ويظهر الطلب في «يحتاج تدخل» لاسترجاع ما دفعه العميل.
+                    قبل الإلغاء بـ24 ساعة يظهر الطلب في «يحتاج تدخل» للتواصل مع العميل. يتوقف العد عند استلام شركة الشحن للقطعة. 0 = بدون إلغاء.
+                  </FieldDescription>
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <Input
+                    id="holdMaxHours"
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={1440}
+                    step={1}
+                    dir="ltr"
+                    className="w-32"
+                    value={holdMaxHours}
+                    onChange={(event) => setHoldMaxHours(event.target.value)}
+                    disabled={loading || saving}
+                  />
+                  <span className="text-sm text-muted-foreground">ساعة</span>
+                </div>
               </Field>
             </FieldGroup>
 

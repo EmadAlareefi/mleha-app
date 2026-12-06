@@ -26,7 +26,12 @@ import { ORIGINAL_SALLA_STATUSES, STATUS_IDS } from '@/SALLA_ORDER_STATUSES';
 import {
   decideExchangeRelease,
   exchangePieceFailed,
+  exchangeReturnPickedUp,
+  HOLD_CANCELLED_PREFIX,
+  HOLD_WARNING_PREFIX,
+  holdDeadline,
   parseExchangeReleaseTrigger,
+  parseHoldMaxHours,
   type ExchangeReleaseTrigger,
   exchangeStatusMove,
   RELEASE_BLOCK_LABELS,
@@ -114,6 +119,8 @@ export interface ExchangeFlowDeps {
   echoMirrorStatus(merchantId: string, orderId: string, statusId: number): Promise<void>;
   /** Returns setting: release held replacements after inspection or at carrier pickup. */
   releaseTrigger(): Promise<ExchangeReleaseTrigger>;
+  /** Returns setting: hours a paid replacement may stay held before it is cancelled (0 = never). */
+  holdMaxHours(): Promise<number>;
   now(): Date;
 }
 
@@ -164,6 +171,7 @@ export const productionExchangeDeps: ExchangeFlowDeps = {
   },
   notifyCoupon: notifyExchangeCoupon,
   releaseTrigger: async () => parseExchangeReleaseTrigger(await getSetting('returns_exchange_release_trigger')),
+  holdMaxHours: async () => parseHoldMaxHours(await getSetting('returns_exchange_hold_max_hours')),
   async echoMirrorStatus(merchantId, orderId, statusId) {
     const echo = statusEcho(statusId);
     if (!echo) return;
@@ -520,13 +528,24 @@ export interface ExchangeMaintenanceReport {
   errors: number;
   holdsReleased: number;
   holdsReapplied: number;
+  holdsWarned: number;
+  holdsCancelled: number;
 }
 
 /** Cron: backup for missed webhooks, reminders, expiry, and stuck holds. */
 export async function runExchangePaymentMaintenance(
   deps: ExchangeFlowDeps = productionExchangeDeps,
 ): Promise<ExchangeMaintenanceReport> {
-  const report: ExchangeMaintenanceReport = { paid: 0, reminded: 0, expired: 0, errors: 0, holdsReleased: 0, holdsReapplied: 0 };
+  const report: ExchangeMaintenanceReport = {
+    paid: 0,
+    reminded: 0,
+    expired: 0,
+    errors: 0,
+    holdsReleased: 0,
+    holdsReapplied: 0,
+    holdsWarned: 0,
+    holdsCancelled: 0,
+  };
   const pending = await deps.db.returnRequest.findMany({
     where: { exchangeMode: 'order', exchangePaymentStatus: 'pending', exchangeOrderId: { not: null } },
     take: 100,
@@ -627,6 +646,205 @@ export async function runExchangePaymentMaintenance(
   report.holdsReleased = holds.released;
   report.holdsReapplied = holds.reheld;
   report.errors += holds.errors;
+
+  const deadlines = await enforceExchangeHoldDeadlines(deps).catch((error) => {
+    log.error('Exchange hold deadline check failed', { error });
+    return { warned: 0, cancelled: 0, errors: 1 };
+  });
+  report.holdsWarned = deadlines.warned;
+  report.holdsCancelled = deadlines.cancelled;
+  report.errors += deadlines.errors;
+  return report;
+}
+
+// ---------------------------------------------------------------------------
+// Hold deadline ("returns_exchange_hold_max_hours")
+// ---------------------------------------------------------------------------
+const riyadhTime = (date: Date) =>
+  new Intl.DateTimeFormat('ar-SA-u-nu-latn-ca-gregory', {
+    timeZone: 'Asia/Riyadh',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(date);
+
+const auditEntries = (value: unknown) => (Array.isArray(value) ? (value as Array<{ step?: string; details?: Record<string, unknown> }>) : []);
+
+/** This hold (identified by when it started) already got this deadline event. */
+function deadlineEventRecorded(processingAudit: unknown, event: 'warned' | 'conflict', heldSince: Date): boolean {
+  return auditEntries(processingAudit).some(
+    (entry) => entry?.step === 'exchange_hold_deadline' && entry.details?.[event] === true && entry.details?.heldSince === heldSince.toISOString(),
+  );
+}
+
+/** Raises a staff alert: replaces an idle state, or is added to an existing "needs attention" reason. */
+async function raiseHoldAlert(
+  request: { id: string; processingStatus?: string | null; processingError?: string | null },
+  message: string,
+  deps: ExchangeFlowDeps,
+) {
+  const current = request.processingStatus === 'needs_attention' ? request.processingError || '' : '';
+  const kept = current
+    .split('\n')
+    .filter((line) => line && !line.startsWith(HOLD_WARNING_PREFIX) && !line.startsWith(HOLD_CANCELLED_PREFIX));
+  await deps.db.returnRequest.updateMany({
+    where: { id: request.id, processingStatus: { in: ['idle', 'needs_attention'] } },
+    data: { processingStatus: 'needs_attention', processingError: [message, ...kept].join('\n') },
+  });
+}
+
+export interface HoldDeadlineReport {
+  warned: number;
+  cancelled: number;
+  errors: number;
+}
+
+/**
+ * Paid replacements still held because the customer has not sent the original
+ * back (the carrier has not picked it up): HOLD_WARNING_HOURS before the limit
+ * staff are asked (in "يحتاج تدخل") to contact the customer; at the limit the
+ * Salla order is cancelled (stock returns), the request falls back to the
+ * exchange coupon, and staff are asked to refund what the customer paid.
+ * The clock stops as soon as the carrier picks the return up.
+ */
+export async function enforceExchangeHoldDeadlines(deps: ExchangeFlowDeps = productionExchangeDeps): Promise<HoldDeadlineReport> {
+  const report: HoldDeadlineReport = { warned: 0, cancelled: 0, errors: 0 };
+  const maxHours = await deps.holdMaxHours();
+  const held = await deps.db.returnRequest.findMany({
+    where: {
+      exchangeMode: 'order',
+      exchangeOrderHoldActive: true,
+      exchangeOrderId: { not: null },
+      exchangePaymentStatus: { in: ['paid', 'not_required'] },
+      status: { notIn: ['completed', 'cancelled', 'rejected'] },
+    },
+    include: { items: true },
+    take: 200,
+  });
+  const now = deps.now();
+
+  for (const request of held) {
+    try {
+      const candidate = { ...request, items: (request as any).items ?? [] };
+      const pickedUp = exchangeReturnPickedUp(candidate);
+      // The customer sent it after all: the contact-the-customer warning is settled.
+      if (pickedUp || !maxHours) {
+        if (request.processingStatus === 'needs_attention' && (request.processingError || '').startsWith(HOLD_WARNING_PREFIX)) {
+          const rest = (request.processingError || '').split('\n').filter((line) => line && !line.startsWith(HOLD_WARNING_PREFIX));
+          await deps.db.returnRequest.updateMany({
+            where: { id: request.id, processingStatus: 'needs_attention' },
+            data: rest.length > 0 ? { processingError: rest.join('\n') } : { processingStatus: 'idle', processingError: null },
+          });
+        }
+        continue;
+      }
+      if (request.processingStatus === 'processing') continue;
+
+      const heldSince = request.exchangeOrderHeldAt ?? request.exchangeOrderLinkedAt ?? request.createdAt;
+      const { phase, deadline } = holdDeadline(heldSince, maxHours, now);
+      const orderRef = request.exchangeOrderNumber || request.exchangeOrderId;
+
+      if (phase === 'warn') {
+        if (deadlineEventRecorded(request.processingAudit, 'warned', heldSince)) continue;
+        const message =
+          `${HOLD_WARNING_PREFIX} سيُلغى الطلب البديل #${orderRef} تلقائياً ${riyadhTime(deadline!)} ` +
+          `لأن شركة الشحن لم تستلم القطعة المرتجعة من العميل بعد. تواصلي مع العميل لمعرفة سبب عدم إرجاعها.`;
+        await raiseHoldAlert(request, message, deps);
+        await appendFlowAudit(deps, request.id, {
+          step: 'exchange_hold_deadline',
+          result: 'info',
+          details: { warned: true, heldSince: heldSince.toISOString(), deadline: deadline!.toISOString(), order: orderRef },
+        });
+        report.warned++;
+        continue;
+      }
+      if (phase !== 'cancel') continue;
+      if (deadlineEventRecorded(request.processingAudit, 'conflict', heldSince)) continue;
+
+      // Claim: the warehouse queue keeps skipping it ('expiring'), and a release
+      // running at the same time finds no active hold.
+      const claimed = await deps.db.returnRequest.updateMany({
+        where: { id: request.id, exchangeOrderHoldActive: true, exchangePaymentStatus: request.exchangePaymentStatus },
+        data: { exchangeOrderHoldActive: false, exchangePaymentStatus: 'expiring' },
+      });
+      if (claimed.count === 0) continue;
+      const restore = () =>
+        deps.db.returnRequest.updateMany({
+          where: { id: request.id, exchangePaymentStatus: 'expiring' },
+          data: { exchangeOrderHoldActive: true, exchangePaymentStatus: request.exchangePaymentStatus },
+        });
+
+      let live: ExchangeOrderState;
+      try {
+        live = await deps.getOrder(request.merchantId, request.exchangeOrderId!);
+      } catch (error) {
+        await restore();
+        throw error;
+      }
+      // Only an order still sitting in the hold (or, fully covered, in pending
+      // payment) is cancelled; anything staff moved by hand is left alone.
+      const current = live.customStatusId ? String(live.customStatusId) : '';
+      const cancellable = current === EXCHANGE_STATUS_IDS.hold || EXCHANGE_STATUS_IDS.paymentPending.includes(current);
+      if (!cancellable) {
+        await restore();
+        await raiseHoldAlert(
+          request,
+          `${HOLD_WARNING_PREFIX} انتهت مدة حجز الطلب البديل #${orderRef} ولم يُلغَ لأن حالته في سلة تغيّرت (${liveLabel(live)}). راجعيه يدوياً.`,
+          deps,
+        );
+        await appendFlowAudit(deps, request.id, {
+          step: 'exchange_hold_deadline',
+          result: 'skipped',
+          details: { conflict: true, heldSince: heldSince.toISOString(), status: liveLabel(live), order: orderRef },
+        });
+        continue;
+      }
+
+      try {
+        await deps.cancelOrder(request.merchantId, request.exchangeOrderId!);
+      } catch (error) {
+        await restore();
+        throw error;
+      }
+      if (request.exchangeCreditCouponId) {
+        await deps.deleteCoupon(request.merchantId, request.exchangeCreditCouponId).catch(() => false);
+      }
+      const paid = Number(live.paidAmount) || 0;
+      const method = live.paymentMethod || request.exchangePaymentMethod || '';
+      await deps.db.returnRequest.update({
+        where: { id: request.id },
+        data: {
+          exchangeMode: 'coupon',
+          exchangePaymentStatus: 'cancelled',
+          exchangeCheckoutUrl: null,
+          exchangeCreditCouponId: null,
+          exchangeOrderHoldActive: false,
+          leftoverCouponAmount: null,
+          exchangeOrderError: `أُلغي الطلب البديل #${orderRef} بعد ${maxHours} ساعة في الحجز دون إرجاع القطعة.`,
+        },
+      });
+      const currency = request.currency === 'SAR' || !request.currency ? 'ر.س' : request.currency;
+      const message =
+        `${HOLD_CANCELLED_PREFIX} الطلب البديل #${orderRef} بعد ${maxHours} ساعة في الحجز لأن القطعة المرتجعة لم تُسلَّم لشركة الشحن. ` +
+        (paid > 0
+          ? `دفع العميل ${paid.toFixed(2)} ${currency}${method ? ` (${method})` : ''}: استرجعيه له يدوياً من سلة. `
+          : '') +
+        'سيُصدر كوبون الاستبدال عند وصول القطعة ومعالجتها.';
+      await raiseHoldAlert(request, message, deps);
+      await appendFlowAudit(deps, request.id, {
+        step: 'exchange_hold_deadline',
+        result: 'ok',
+        details: { cancelled: true, heldSince: heldSince.toISOString(), maxHours, paid, method, order: orderRef },
+      });
+      log.info('Cancelled held exchange order past the hold limit', { requestId: request.id, orderId: request.exchangeOrderId, maxHours, paid });
+      report.cancelled++;
+    } catch (error) {
+      report.errors++;
+      log.error('Exchange hold deadline failed', { requestId: request.id, error });
+    }
+  }
   return report;
 }
 

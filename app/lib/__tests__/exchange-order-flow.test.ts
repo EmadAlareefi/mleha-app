@@ -9,6 +9,7 @@ import {
   priceExchangeCart,
   reconcileExchangeHolds,
   releaseExchangeOrderHold,
+  enforceExchangeHoldDeadlines,
   runExchangePaymentMaintenance,
   sendExchangePaymentLink,
   syncExchangePaymentFromWebhook,
@@ -26,6 +27,7 @@ function matches(row: Row, where: Row = {}): boolean {
     if (key === 'NOT') return !matches(row, condition);
     if (condition && typeof condition === 'object' && !(condition instanceof Date)) {
       if (Array.isArray(condition.in)) return condition.in.includes(row[key]);
+      if (Array.isArray(condition.notIn)) return !condition.notIn.includes(row[key]);
       if ('not' in condition) return (row[key] ?? null) !== condition.not;
     }
     return (row[key] ?? null) === condition;
@@ -147,6 +149,7 @@ function setup(request: Row, overrides: Partial<ExchangeFlowDeps> = {}) {
     },
     computeCredit: async () => ({ credit: Number(state.request.exchangeCreditAmount) || 0, currency: 'SAR' }),
     releaseTrigger: async () => 'inspection',
+    holdMaxHours: async () => 0,
     now: () => new Date('2026-11-04T10:00:00Z'),
     ...overrides,
   };
@@ -693,4 +696,107 @@ test('default setting: a picked-up return does not release the paid replacement;
   );
   assert.equal((await runExchangePaymentMaintenance(inspected.deps)).holdsReleased, 1);
   assert.deepEqual(inspected.calls.status[0], ['m1', '777', Number(NEW_ORDER)]);
+});
+
+// --- Hold deadline -----------------------------------------------------------
+const heldWaiting = {
+  ...paidHeld,
+  exchangeOrderHeldAt: new Date('2026-11-01T10:00:00Z'),
+  exchangeCreditCouponId: 'c9',
+  exchangePaymentMethod: 'mada',
+  items: [{ id: 'i1', type: 'exchange', conditionStatus: null }],
+};
+const at = (iso: string) => () => new Date(iso);
+
+test('hold deadline off (0 hours): nothing is warned or cancelled', async () => {
+  const { calls, state, deps } = setup(heldWaiting, { now: at('2026-12-01T00:00:00Z'), getOrder: async () => heldLive });
+  assert.deepEqual(await enforceExchangeHoldDeadlines(deps), { warned: 0, cancelled: 0, errors: 0 });
+  assert.deepEqual(calls.cancelled, []);
+  assert.equal(state.request.processingStatus, 'idle');
+});
+
+test('hold deadline: 24h before, staff are warned once in "يحتاج تدخل"', async () => {
+  // 72h from 11-01 10:00 = 11-04 10:00; warning from 11-03 10:00.
+  const early = setup(heldWaiting, { holdMaxHours: async () => 72, now: at('2026-11-03T09:00:00Z') });
+  assert.equal((await enforceExchangeHoldDeadlines(early.deps)).warned, 0);
+
+  const { state, calls, deps } = setup(heldWaiting, { holdMaxHours: async () => 72, now: at('2026-11-03T11:00:00Z') });
+  assert.equal((await enforceExchangeHoldDeadlines(deps)).warned, 1);
+  assert.equal(state.request.processingStatus, 'needs_attention');
+  assert.match(state.request.processingError, /^تنبيه حجز الطلب البديل: سيُلغى الطلب البديل #297842943/);
+  assert.match(state.request.processingError, /تواصلي مع العميل/);
+  assert.deepEqual(calls.cancelled, []);
+  // Staff dismiss it: it is not raised again for the same hold.
+  state.request.processingStatus = 'idle';
+  state.request.processingError = null;
+  assert.equal((await enforceExchangeHoldDeadlines(deps)).warned, 0);
+  assert.equal(state.request.processingStatus, 'idle');
+});
+
+test('hold deadline: once the carrier picks the return up the clock stops and the warning clears', async () => {
+  const { state, calls, deps } = setup(
+    {
+      ...heldWaiting,
+      smsaLiveStatus: { code: '201', description: 'Pickup Completed' },
+      processingStatus: 'needs_attention',
+      processingError: 'تنبيه حجز الطلب البديل: سيُلغى…',
+    },
+    { holdMaxHours: async () => 72, now: at('2026-11-10T00:00:00Z'), getOrder: async () => heldLive },
+  );
+  assert.deepEqual(await enforceExchangeHoldDeadlines(deps), { warned: 0, cancelled: 0, errors: 0 });
+  assert.deepEqual(calls.cancelled, []);
+  assert.equal(state.request.processingStatus, 'idle');
+  assert.equal(state.request.exchangeOrderHoldActive, true);
+});
+
+test('hold deadline reached: Salla order cancelled, coupon fallback, staff asked to refund what was paid', async () => {
+  const { state, calls, deps } = setup(heldWaiting, {
+    holdMaxHours: async () => 72,
+    now: at('2026-11-04T10:30:00Z'),
+    getOrder: async () => heldLive,
+  });
+  assert.deepEqual(await enforceExchangeHoldDeadlines(deps), { warned: 0, cancelled: 1, errors: 0 });
+  assert.deepEqual(calls.cancelled, ['777']);
+  assert.deepEqual(calls.deleted, ['c9']);
+  assert.equal(state.request.exchangeMode, 'coupon');
+  assert.equal(state.request.exchangePaymentStatus, 'cancelled');
+  assert.equal(state.request.exchangeOrderHoldActive, false);
+  assert.equal(state.request.processingStatus, 'needs_attention');
+  assert.match(state.request.processingError, /^أُلغي الطلب البديل تلقائياً:/);
+  assert.match(state.request.processingError, /دفع العميل 75\.00 ر\.س/);
+  // No customer WhatsApp from the cron: staff are already talking to them.
+  assert.deepEqual(calls.notify, []);
+});
+
+test('hold deadline reached but staff moved the order in Salla: not cancelled, flagged once', async () => {
+  const { state, calls, deps } = setup(heldWaiting, {
+    holdMaxHours: async () => 72,
+    now: at('2026-11-05T00:00:00Z'),
+    getOrder: async () => orderState({ statusSlug: 'in_progress', customStatusId: '1', statusName: 'جاري التجهيز', remainingAmount: 0, paidAmount: 75 }),
+  });
+  await enforceExchangeHoldDeadlines(deps);
+  assert.deepEqual(calls.cancelled, []);
+  assert.equal(state.request.exchangeMode, 'order');
+  assert.equal(state.request.exchangePaymentStatus, 'paid');
+  assert.equal(state.request.exchangeOrderHoldActive, true);
+  assert.match(state.request.processingError, /ولم يُلغَ/);
+  state.request.processingStatus = 'idle';
+  state.request.processingError = null;
+  await enforceExchangeHoldDeadlines(deps);
+  assert.equal(state.request.processingStatus, 'idle');
+});
+
+test('hold deadline: a failed Salla cancel puts the hold back for the next run', async () => {
+  const { state, deps } = setup(heldWaiting, {
+    holdMaxHours: async () => 72,
+    now: at('2026-11-05T00:00:00Z'),
+    getOrder: async () => heldLive,
+    cancelOrder: async () => {
+      throw new Error('salla down');
+    },
+  });
+  assert.equal((await enforceExchangeHoldDeadlines(deps)).errors, 1);
+  assert.equal(state.request.exchangeOrderHoldActive, true);
+  assert.equal(state.request.exchangePaymentStatus, 'paid');
+  assert.equal(state.request.exchangeMode, 'order');
 });

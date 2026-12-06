@@ -16,12 +16,13 @@ import { listOrderTransactions, pickRefundableTransaction, refundTransaction } f
 import { returnStatusPath } from '@/app/lib/returns/status-token';
 import { claimProcessing } from '@/app/lib/returns/process-return';
 import { areExchangeOrdersEnabled } from '@/app/lib/settings';
+import { HOLD_CANCELLED_PREFIX, HOLD_WARNING_PREFIX } from '@/lib/returns/exchange-release';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
 
-type Action = 'release' | 'cancel' | 'resend_link' | 'retry' | 'create' | 'revoke_coupon';
-const ACTIONS: Action[] = ['release', 'cancel', 'resend_link', 'retry', 'create', 'revoke_coupon'];
+type Action = 'release' | 'cancel' | 'resend_link' | 'retry' | 'create' | 'revoke_coupon' | 'dismiss_hold_alert';
+const ACTIONS: Action[] = ['release', 'cancel', 'resend_link', 'retry', 'create', 'revoke_coupon', 'dismiss_hold_alert'];
 const EXCHANGE_ORDERS_DISABLED = 'الطلبات البديلة معطلة من الإعدادات؛ الاستبدال بالكوبون فقط.';
 
 async function audit(id: string, step: string, result: string, by: string, details: Record<string, unknown>) {
@@ -79,6 +80,7 @@ export async function GET(request: NextRequest) {
  *  resend_link   — WhatsApp the payment link again
  *  retry         — build the replacement again from the saved products (re-priced)
  *  revoke_coupon — delete an unused exchange coupon: { confirmUnused, confirmManualDeleted? }
+ *  dismiss_hold_alert — staff handled the hold-deadline alert (contacted the customer / refunded)
  */
 export async function POST(request: NextRequest) {
   const auth = await requireReturnsStaff();
@@ -96,6 +98,20 @@ export async function POST(request: NextRequest) {
 
   try {
     switch (action) {
+      case 'dismiss_hold_alert': {
+        const lines = (returnRequest.processingError || '').split('\n').filter(Boolean);
+        const isAlert = (line: string) => line.startsWith(HOLD_WARNING_PREFIX) || line.startsWith(HOLD_CANCELLED_PREFIX);
+        if (returnRequest.processingStatus !== 'needs_attention' || !lines.some(isAlert)) {
+          throw new Error('لا يوجد تنبيه حجز لهذا الطلب');
+        }
+        const rest = lines.filter((line) => !isAlert(line));
+        await prisma.returnRequest.updateMany({
+          where: { id, processingStatus: 'needs_attention' },
+          data: rest.length > 0 ? { processingError: rest.join('\n') } : { processingStatus: 'idle', processingError: null },
+        });
+        await audit(id, 'exchange_hold_deadline', 'info', actor, { dismissed: true, alert: lines.filter(isAlert).join(' | ') });
+        return NextResponse.json({ success: true, message: 'تم إغلاق التنبيه.' });
+      }
       case 'release': {
         if (returnRequest.exchangeMode !== 'order') throw new Error('لا يوجد طلب استبدال لهذا الطلب');
         // The release records itself in the audit trail when it goes through.

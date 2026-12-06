@@ -12,6 +12,7 @@ import { summarizeRequestMoney } from '@/lib/returns/money-summary';
 import { RETURN_REASON_LABELS } from '@/lib/returns/reasons';
 import { resolveReturnLiveStatus } from '@/lib/shipment-live-status';
 import { buildTrackingUrl } from '@/lib/tracking-url';
+import { isHoldDeadlineAlert } from '@/lib/returns/exchange-release';
 import { detectShipmentCompany, SHIPMENT_COMPANIES } from '@/lib/shipment-detector';
 import type { ReturnStage } from '@/lib/returns/workflow';
 import { cn } from '@/lib/utils';
@@ -140,6 +141,7 @@ export function AttentionPanel({ request, actions }: { request: ReturnRequest; a
   const money = summarizeRequestMoney(request);
   if (request.stage !== 'needs_attention') return null;
   const busy = actions.busy !== null;
+  const holdAlert = (request.processingError || '').split('\n').some((line) => isHoldDeadlineAlert(line));
 
   return (
     <section className="space-y-3 rounded-xl border border-red-200 bg-red-50 p-3 sm:p-4" aria-label="يحتاج تدخل">
@@ -148,6 +150,25 @@ export function AttentionPanel({ request, actions }: { request: ReturnRequest; a
         {request.processingError || 'يحتاج تدخل'}
       </p>
       <div className="grid gap-2 sm:flex sm:flex-wrap">
+        {holdAlert && (
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-11 bg-card sm:h-8"
+            disabled={busy}
+            onClick={() =>
+              actions.run(
+                'dismiss-hold-alert',
+                '/api/returns/exchange-order',
+                { returnRequestId: request.id, action: 'dismiss_hold_alert' },
+                (data) => data.message || 'تم إغلاق التنبيه.',
+              )
+            }
+          >
+            {actions.busy === 'dismiss-hold-alert' ? <Loader2 className="animate-spin" /> : null}
+            تمت المتابعة — إغلاق التنبيه
+          </Button>
+        )}
         <Button className="h-11 sm:h-8" size="sm" onClick={() => actions.open('process')} disabled={busy}>
           <RotateCcw /> إعادة محاولة المعالجة
         </Button>

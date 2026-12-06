@@ -182,3 +182,47 @@ export function exchangeStatusMove(
   if (PROGRESSED_SLUGS.has(slug)) return 'progressed';
   return 'conflict';
 }
+
+// ---------------------------------------------------------------------------
+// Hold deadline: a paid replacement whose return the customer never sends
+// ---------------------------------------------------------------------------
+const HOUR_MS = 60 * 60 * 1000;
+/** Staff are warned this long before the cancellation (or at once for shorter holds). */
+export const HOLD_WARNING_HOURS = 24;
+/** Upper bound for the setting: 60 days. */
+export const MAX_HOLD_HOURS = 24 * 60;
+
+/** The stored setting value: whole hours, 0 or anything invalid = never cancel. */
+export function parseHoldMaxHours(value: unknown): number {
+  const hours = Math.floor(Number(value));
+  if (!Number.isFinite(hours) || hours <= 0) return 0;
+  return Math.min(hours, MAX_HOLD_HOURS);
+}
+
+export type HoldDeadlinePhase = 'off' | 'ok' | 'warn' | 'cancel';
+
+/**
+ * Where a held replacement stands against the hold limit. The clock runs from
+ * when the hold started; `warnAt` is HOLD_WARNING_HOURS before the deadline.
+ */
+export function holdDeadline(
+  heldSince: Date | string | null | undefined,
+  maxHours: number,
+  now: Date,
+): { phase: HoldDeadlinePhase; deadline: Date | null; warnAt: Date | null } {
+  const start = heldSince ? new Date(heldSince) : null;
+  if (!maxHours || !start || Number.isNaN(start.getTime())) return { phase: 'off', deadline: null, warnAt: null };
+  const deadline = new Date(start.getTime() + maxHours * HOUR_MS);
+  const warnAt = new Date(deadline.getTime() - Math.min(HOLD_WARNING_HOURS, maxHours) * HOUR_MS);
+  const phase = now >= deadline ? 'cancel' : now >= warnAt ? 'warn' : 'ok';
+  return { phase, deadline, warnAt };
+}
+
+/** Prefixes of the staff alerts the hold deadline raises (and staff may dismiss). */
+export const HOLD_WARNING_PREFIX = 'تنبيه حجز الطلب البديل:';
+export const HOLD_CANCELLED_PREFIX = 'أُلغي الطلب البديل تلقائياً:';
+
+export function isHoldDeadlineAlert(message: string | null | undefined): boolean {
+  const text = message || '';
+  return text.startsWith(HOLD_WARNING_PREFIX) || text.startsWith(HOLD_CANCELLED_PREFIX);
+}

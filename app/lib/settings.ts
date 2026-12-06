@@ -15,7 +15,8 @@ export type SettingKey =
   | 'zoko_webhook_processing_enabled'
   | 'availability_auto_notify_enabled'
   | 'returns_exchange_orders_enabled'
-  | 'returns_exchange_release_trigger';
+  | 'returns_exchange_release_trigger'
+  | 'returns_exchange_hold_max_hours';
 
 interface SettingDefinition {
   key: SettingKey;
@@ -61,6 +62,12 @@ const SETTING_DEFINITIONS: SettingDefinition[] = [
     defaultValue: 'inspection',
     description:
       'When a paid replacement order leaves "تحت المراجعة حجز قطع" for "طلب جديد": inspection (return checked in the warehouse) or pickup (carrier picked up the return)',
+  },
+  {
+    key: 'returns_exchange_hold_max_hours',
+    defaultValue: '0',
+    description:
+      'Hours a paid replacement may stay in "تحت المراجعة حجز قطع" while the carrier has not picked up the return; then it is cancelled and staff refund the difference. 0 = never',
   },
 ];
 

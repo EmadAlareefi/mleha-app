@@ -6,6 +6,8 @@ import {
   exchangeReturnArrived,
   carrierPickedUp,
   parseExchangeReleaseTrigger,
+  holdDeadline,
+  parseHoldMaxHours,
   exchangeStatusMove,
   type ExchangeStatusIds,
   type ReleaseCandidate,
@@ -125,4 +127,23 @@ test('status moves are compare-and-set against the live Salla status', () => {
   );
   assert.equal(exchangeStatusMove('release', live('1183362113', 'canceled'), ids), 'cancelled');
   assert.equal(exchangeStatusMove('release', live('165947469', 'shipped'), ids), 'progressed');
+});
+
+test('hold limit setting: whole hours, 0/invalid = off, capped at 60 days', () => {
+  assert.equal(parseHoldMaxHours('72'), 72);
+  assert.equal(parseHoldMaxHours('0'), 0);
+  assert.equal(parseHoldMaxHours(''), 0);
+  assert.equal(parseHoldMaxHours('-5'), 0);
+  assert.equal(parseHoldMaxHours('abc'), 0);
+  assert.equal(parseHoldMaxHours('99999'), 1440);
+});
+
+test('hold deadline phases: warn 24h before, or from the start when the limit is shorter', () => {
+  const start = new Date('2026-11-01T00:00:00Z');
+  assert.equal(holdDeadline(start, 0, new Date('2026-12-01T00:00:00Z')).phase, 'off');
+  assert.equal(holdDeadline(null, 72, new Date()).phase, 'off');
+  assert.equal(holdDeadline(start, 72, new Date('2026-11-02T23:59:00Z')).phase, 'ok');
+  assert.equal(holdDeadline(start, 72, new Date('2026-11-03T00:00:00Z')).phase, 'warn');
+  assert.equal(holdDeadline(start, 72, new Date('2026-11-04T00:00:00Z')).phase, 'cancel');
+  assert.equal(holdDeadline(start, 12, new Date('2026-11-01T00:01:00Z')).phase, 'warn');
 });
