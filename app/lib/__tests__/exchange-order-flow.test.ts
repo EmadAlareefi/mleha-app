@@ -11,6 +11,7 @@ import {
   releaseExchangeOrderHold,
   runExchangePaymentMaintenance,
   sendExchangePaymentLink,
+  syncExchangePaymentFromWebhook,
   syncFailedExchangePieceFlag,
   type ExchangeFlowDeps,
 } from '../returns/exchange-order-flow';
@@ -354,7 +355,8 @@ test('payment is applied once when the webhook and the cron see it together', as
 // ---------------------------------------------------------------------------
 const paidHeld = {
   ...baseRequest,
-  status: 'shipped',
+  // Not picked up yet: no carrier event, not marked shipped.
+  status: 'pending_review',
   exchangeOrderId: '777',
   exchangeOrderNumber: '297842943',
   exchangePaymentStatus: 'paid',
@@ -420,14 +422,15 @@ test('the cron never re-holds an order staff moved by hand (no hold-failed marke
   assert.equal(calls.status.length, 0);
 });
 
-test('release waits for payment and for the exchanged piece; the returned piece does not matter', async () => {
+test('release waits for payment and for the carrier pickup; the returned piece does not matter', async () => {
   const unpaid = setup({ ...paidHeld, exchangePaymentStatus: 'pending', items: [{ id: 'i1', type: 'exchange', conditionStatus: 'good' }] });
   assert.equal((await releaseExchangeOrderHold('r1', {}, unpaid.deps)).reason, 'payment_pending');
   // Forcing still needs the money.
   assert.equal((await releaseExchangeOrderHold('r1', { force: true }, unpaid.deps)).reason, 'payment_pending');
 
-  const notInspected = setup({ ...paidHeld });
-  assert.equal((await releaseExchangeOrderHold('r1', {}, notInspected.deps)).reason, 'items_not_inspected');
+  const uninspected = [{ id: 'i1', type: 'exchange', conditionStatus: null }, { id: 'i2', type: 'return', conditionStatus: null }];
+  const notPickedUp = setup({ ...paidHeld, items: uninspected });
+  assert.equal((await releaseExchangeOrderHold('r1', {}, notPickedUp.deps)).reason, 'shipment_not_picked_up');
 
   // The damaged piece is a *return* piece: it does not block the replacement.
   const { state, calls, deps } = setup(
@@ -615,4 +618,60 @@ test('customer submit: the payment link goes out on WhatsApp, a Zoko failure is 
     { notify: async () => { throw new Error('zoko down'); } } as any,
   );
   assert.deepEqual(failed, { sent: false, reason: 'zoko down' });
+});
+
+test('an overdue order Salla moved out of "بإنتظار الدفع" without a confirmed payment is never cancelled', async () => {
+  const { state, calls, deps } = setup(
+    {
+      ...baseRequest,
+      exchangeOrderId: '777',
+      exchangePaymentStatus: 'pending',
+      exchangeCreditCouponId: 'c9',
+      exchangePaymentDueAt: new Date('2026-11-04T09:00:00Z'),
+    },
+    // "طلب جديد" but the amounts do not prove payment.
+    { getOrder: async () => orderState({ statusSlug: 'under_review', customStatusId: NEW_ORDER, statusName: 'طلب جديد' }) },
+  );
+  const report = await runExchangePaymentMaintenance(deps);
+  assert.equal(report.expired, 0);
+  assert.deepEqual(calls.cancelled, []);
+  assert.deepEqual(calls.deleted, []);
+  assert.deepEqual(calls.notify, []);
+  assert.equal(state.request.exchangePaymentStatus, 'pending');
+  assert.equal(state.request.exchangePaymentDueAt, null);
+  assert.match(state.request.exchangeOrderError, /لم يُلغَ/);
+  // Next run: no deadline, so no expiry and no reminder.
+  await runExchangePaymentMaintenance(deps);
+  assert.deepEqual(calls.cancelled, []);
+});
+
+test('paid replacement stays held until the carrier picks up the return, then goes to "طلب جديد" uninspected', async () => {
+  const before = setup(
+    { ...paidHeld, items: [{ id: 'i1', type: 'exchange', conditionStatus: null }], smsaLiveStatus: { code: '204', description: 'Pickup Failed' } },
+    { getOrder: async () => heldLive },
+  );
+  const report = await runExchangePaymentMaintenance(before.deps);
+  assert.equal(report.holdsReleased, 0);
+  assert.deepEqual(before.calls.status, []);
+  assert.equal(before.state.request.exchangeOrderHoldActive, true);
+
+  const after = setup(
+    { ...paidHeld, items: [{ id: 'i1', type: 'exchange', conditionStatus: null }], smsaLiveStatus: { code: '201', description: 'Pickup Completed' } },
+    { getOrder: async () => heldLive },
+  );
+  const released = await runExchangePaymentMaintenance(after.deps);
+  assert.equal(released.holdsReleased, 1);
+  assert.deepEqual(after.calls.status[0], ['m1', '777', Number(NEW_ORDER)]);
+  assert.equal(after.state.request.exchangeOrderHoldActive, false);
+});
+
+test('paid before pickup: held on "تحت المراجعة حجز قطع", not left on "طلب جديد"', async () => {
+  const { state, calls, deps } = setup(
+    { ...baseRequest, exchangeOrderId: '777', exchangePaymentStatus: 'pending', status: 'pending_review', items: [{ id: 'i1', type: 'exchange', conditionStatus: null }] },
+    { getOrder: async () => orderState({ statusSlug: 'under_review', customStatusId: NEW_ORDER, remainingAmount: 0, paidAmount: 75 }) },
+  );
+  await syncExchangePaymentFromWebhook('m1', '777', deps);
+  assert.equal(state.request.exchangePaymentStatus, 'paid');
+  assert.equal(state.request.exchangeOrderHoldActive, true);
+  assert.deepEqual(calls.status[0], ['m1', '777', Number(HOLD)]);
 });

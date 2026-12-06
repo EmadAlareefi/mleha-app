@@ -184,7 +184,7 @@ export function RequestCard({ request, selected, selectable, busy, onToggleSelec
                 <span className="line-clamp-2">{request.processingError || 'يحتاج تدخل'}</span>
               </span>
             ) : request.exchangeMode === 'order' && request.exchangeOrderHoldActive ? (
-              <span className="text-amber-800">الطلب البديل محجوز حتى فحص المرتجع</span>
+              <span className="text-amber-800">الطلب البديل محجوز حتى تستلم شركة الشحن المرتجع</span>
             ) : null}
           </p>
         </div>

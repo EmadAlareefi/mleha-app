@@ -157,7 +157,12 @@ export function toOrderState(order: any): ExchangeOrderState {
   // When Salla leaves the remaining amount out, assume nothing was paid: a
   // missing field must never read as "fully paid" (that would hold or ship
   // the replacement without payment).
-  const remainingAmount = amountOrNull(remaining?.remaining_amount?.amount) ?? total;
+  // Once paid, Salla sends remaining_amount: null with has_remaining_amount:
+  // false and paid_amount = total. Read that as nothing left (304402785 was
+  // paid via Tamara, read as unpaid, and cancelled by the expiry cron).
+  const paidAmount = Number(remaining?.paid_amount?.amount) || 0;
+  const settledBySalla = remaining?.has_remaining_amount === false && total > 0 && paidAmount >= total;
+  const remainingAmount = amountOrNull(remaining?.remaining_amount?.amount) ?? (settledBySalla ? 0 : total);
   return {
     id: String(order?.id),
     referenceId: String(order?.reference_id ?? order?.id),
@@ -168,7 +173,7 @@ export function toOrderState(order: any): ExchangeOrderState {
     total,
     currency: order?.amounts?.total?.currency || order?.currency || 'SAR',
     remainingAmount,
-    paidAmount: Number(remaining?.paid_amount?.amount) || 0,
+    paidAmount,
     checkoutUrl: checkout ? String(checkout) : null,
     pendingSecondsLeft: Number.isFinite(seconds) && seconds > 0 ? seconds : null,
     paymentMethod: order?.payment_method ?? null,

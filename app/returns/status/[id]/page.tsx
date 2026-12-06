@@ -181,7 +181,7 @@ export default async function ReturnStatusPage({
       )}
       {['paid', 'not_required'].includes(request.exchangePaymentStatus) && !completed && (
         <div className="tiny" style={{ marginTop: 8 }}>
-          يُشحن طلبك الجديد مجانًا بعد وصول القطعة المرتجعة وفحصها.
+          يُشحن طلبك الجديد مجانًا بعد استلام شركة الشحن للقطعة المرتجعة.
         </div>
       )}
     </div>

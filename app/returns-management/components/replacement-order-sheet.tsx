@@ -144,7 +144,7 @@ export function ReplacementOrderSheet({ request, open, onOpenChange, onCreated }
               <PackagePlus className="size-5" /> طلب بديل للطلب #{request?.orderNumber}
             </SheetTitle>
             <SheetDescription className="text-xs">
-              يُنشأ في سلة برصيد الاستبدال ويُرسل رابط دفع الفرق للعميل. بعد الدفع يُحجز حتى فحص القطعة المرتجعة.
+              يُنشأ في سلة برصيد الاستبدال ويُرسل رابط دفع الفرق للعميل. بعد الدفع يُحجز حتى تستلم شركة الشحن القطعة المرتجعة.
             </SheetDescription>
           </div>
           <Button

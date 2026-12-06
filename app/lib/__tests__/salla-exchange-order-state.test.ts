@@ -39,3 +39,17 @@ test('the custom status id tells the hold apart from "طلب جديد" (same bas
   assert.equal(plain.customStatusId, '449146439');
   assert.equal(toOrderState({ id: 1 }).customStatusId, null);
 });
+
+test('paid in Salla: remaining_amount null with has_remaining_amount false is paid (304402785, Tamara)', () => {
+  const state = toOrderState(
+    order({ remaining_amount: null, has_remaining_amount: false, paid_amount: { amount: 75 }, checkout_url: '' }),
+  );
+  assert.equal(state.remainingAmount, 0);
+  assert.equal(isOrderPaid(state), true);
+});
+
+test('has_remaining_amount false without the full amount paid is still unpaid', () => {
+  const state = toOrderState(order({ remaining_amount: null, has_remaining_amount: false, paid_amount: { amount: 0 } }));
+  assert.equal(state.remainingAmount, 75);
+  assert.equal(isOrderPaid(state), false);
+});

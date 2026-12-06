@@ -3,15 +3,16 @@
  * live status allows the move. Pure, so the rules are testable without Salla.
  *
  * A replacement order the app created waits in "تحت المراجعة حجز قطع" until the
- * customer has paid any difference AND the returned pieces are back and pass
- * inspection; then it goes to "طلب جديد" so order-prep packs it.
+ * customer has paid any difference AND the carrier has picked up the returned
+ * pieces; then it goes to "طلب جديد" so order-prep packs it. An exchanged piece
+ * already inspected as not good keeps it held (staff decide).
  */
+import { carrierDelivered } from './workflow';
 
 export type ReleaseBlock =
   | 'no_active_hold'
   | 'payment_pending'
-  | 'shipment_not_received'
-  | 'items_not_inspected'
+  | 'shipment_not_picked_up'
   | 'items_failed';
 
 export interface ReleasePiece {
@@ -22,6 +23,8 @@ export interface ReleasePiece {
 export interface ReleaseCandidate {
   status: string;
   receivedAt?: Date | string | null;
+  /** The carrier's latest event for the return shipment (SMSA or AJEX). */
+  smsaLiveStatus?: unknown;
   exchangeMode?: string | null;
   exchangePaymentStatus?: string | null;
   exchangeOrderId?: string | null;
@@ -32,8 +35,7 @@ export interface ReleaseCandidate {
 export const RELEASE_BLOCK_LABELS: Record<ReleaseBlock, string> = {
   no_active_hold: 'لا يوجد طلب بديل محجوز',
   payment_pending: 'العميل لم يدفع الفرق بعد',
-  shipment_not_received: 'لم تصل القطعة المرتجعة للمستودع بعد',
-  items_not_inspected: 'لم يكتمل فحص القطعة المرتجعة',
+  shipment_not_picked_up: 'لم تستلم شركة الشحن القطعة المرتجعة من العميل بعد',
   items_failed: 'القطعة المرتجعة ليست بحالة جيدة',
 };
 
@@ -44,6 +46,29 @@ export function exchangeReturnArrived(request: ReleaseCandidate): boolean {
   if (request.status === 'delivered' || request.status === 'completed') return true;
   if (request.receivedAt) return true;
   return request.items.some((item) => Boolean(item.conditionStatus));
+}
+
+// AJEX: picked up (201/210), at a hub or in transit (300–305), out for or
+// delivered (602/604/606). Not 1xx/200 (before pickup), 204 (pickup failed),
+// 608/609 (going back to the customer), 802 (on hold).
+const AJEX_PICKED_UP = new Set([201, 210, 300, 301, 302, 304, 305, 602, 604, 606]);
+// SMSA: PU picked up, HIP/HOP/SIP/SOP sorting/origin facility, RTOPS collected
+// at a retail point, plus the transit/delivery codes. PUX* are pickup failures.
+const SMSA_PICKED_UP = new Set(['PU', 'RTOPS', 'HIP', 'HOP', 'SIP', 'SOP', 'IT', 'IN', 'AR', 'MA', 'TR', 'DP', 'OD', 'DL']);
+
+/** The carrier's latest event shows it has the returned pieces. */
+export function carrierPickedUp(live: unknown): boolean {
+  if (!live || typeof live !== 'object') return false;
+  if (carrierDelivered(live)) return true;
+  const code = String((live as { code?: unknown }).code ?? '').trim().toUpperCase();
+  if (!code) return false;
+  if (/^\d+$/.test(code)) return AJEX_PICKED_UP.has(Number(code));
+  return SMSA_PICKED_UP.has(code);
+}
+
+/** The carrier has the returned pieces (or they are already back). */
+export function exchangeReturnPickedUp(request: ReleaseCandidate): boolean {
+  return request.status === 'shipped' || exchangeReturnArrived(request) || carrierPickedUp(request.smsaLiveStatus);
 }
 
 /**
@@ -66,8 +91,9 @@ export function exchangePieceFailed(request: Pick<ReleaseCandidate, 'exchangeMod
 }
 
 /**
- * Whether the hold can be lifted now. `force` is staff choosing to ship anyway
- * (inspection pending or failed); payment is still required.
+ * Whether the hold can be lifted now: paid, and the carrier picked up the
+ * return. `force` is staff choosing to ship anyway (not picked up yet, or a
+ * failed piece); payment is still required.
  */
 export function decideExchangeRelease(
   request: ReleaseCandidate,
@@ -78,12 +104,8 @@ export function decideExchangeRelease(
     return { release: false, reason: 'payment_pending' };
   }
   if (options.force) return { release: true };
-  if (!exchangeReturnArrived(request)) return { release: false, reason: 'shipment_not_received' };
-  const pieces = gatingPieces(request);
-  if (pieces.length === 0 || pieces.some((item) => !item.conditionStatus)) {
-    return { release: false, reason: 'items_not_inspected' };
-  }
-  if (pieces.some((item) => item.conditionStatus !== 'good')) return { release: false, reason: 'items_failed' };
+  if (exchangePieceFailed(request)) return { release: false, reason: 'items_failed' };
+  if (!exchangeReturnPickedUp(request)) return { release: false, reason: 'shipment_not_picked_up' };
   return { release: true };
 }
 

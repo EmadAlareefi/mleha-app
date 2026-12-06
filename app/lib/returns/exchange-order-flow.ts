@@ -438,7 +438,7 @@ export async function applyExchangeOrderState(
     });
     if (claimed.count === 0) return 'unchanged';
     // Paid: Salla has just moved it to "طلب جديد". Release it right away if the
-    // return already passed inspection; otherwise hold it until it does, or the
+    // carrier already picked up the return; otherwise hold it until it does, or the
     // warehouse would start preparing it.
     await settlePaidExchangeOrder(request.id, state, deps).catch((error) =>
       log.error('Failed to hold or release paid exchange order', { requestId: request.id, error }),
@@ -557,6 +557,30 @@ export async function runExchangePaymentMaintenance(
             if (outcome === 'paid') report.paid++;
             return;
           }
+          // Only an order still awaiting payment may be cancelled. Anything
+          // else (paid, moved by staff) is left alone and flagged for staff.
+          if (latest.statusSlug !== 'payment_pending') {
+            if (latest.statusSlug === 'canceled' || latest.statusSlug === 'deleted') {
+              await expireExchangeOrder(request, deps, { alreadyCancelled: true, status: 'cancelled' });
+              report.expired++;
+              return;
+            }
+            await deps.db.returnRequest.updateMany({
+              where: { id: request.id, exchangePaymentStatus: 'expiring' },
+              data: {
+                exchangePaymentStatus: 'pending',
+                exchangePaymentDueAt: null,
+                exchangeOrderError: `الطلب البديل خرج من «بإنتظار الدفع» في سلة (${latest.statusName || latest.statusSlug}) ولم يتأكد الدفع؛ لم يُلغَ. راجعيه يدوياً.`,
+              },
+            });
+            log.warn('Exchange order left payment_pending without a confirmed payment; not cancelling', {
+              requestId: request.id,
+              orderId: request.exchangeOrderId,
+              status: latest.statusSlug,
+            });
+            report.errors++;
+            return;
+          }
           await expireExchangeOrder(request, deps);
           report.expired++;
         } catch (error) {
@@ -669,7 +693,7 @@ export async function applyExchangeHold(
   // Packed, cancelled or moved by hand in Salla: never fight it, tell staff.
   const message =
     move === 'progressed'
-      ? `بدأ تجهيز أو شحن الطلب البديل في سلة (${liveLabel(live)}) قبل فحص المرتجع.`
+      ? `بدأ تجهيز أو شحن الطلب البديل في سلة (${liveLabel(live)}) قبل استلام شركة الشحن للمرتجع.`
       : move === 'cancelled'
         ? 'الطلب البديل ملغي في سلة.'
         : `حالة الطلب البديل في سلة تغيّرت يدوياً (${liveLabel(live)})، لم يتم حجزه.`;
@@ -677,7 +701,7 @@ export async function applyExchangeHold(
   return 'skipped';
 }
 
-/** After payment: release now when the return already passed inspection, else hold. */
+/** After payment: release now when the carrier already picked up the return, else hold. */
 async function settlePaidExchangeOrder(requestId: string, live: ExchangeOrderState, deps: ExchangeFlowDeps) {
   const fresh = await deps.db.returnRequest.findUnique({ where: { id: requestId }, include: { items: true } });
   if (!fresh) return;
@@ -708,7 +732,7 @@ export interface ReleaseResult {
 
 /**
  * Moves a held replacement order to "طلب جديد" so order-prep packs it, once
- * payment is settled and the exchanged pieces passed inspection (or `force`).
+ * payment is settled and the carrier picked up the return (or `force`).
  * Compare-and-set against Salla's live status; idempotent.
  */
 export async function releaseExchangeOrderHold(
@@ -831,8 +855,8 @@ export interface HoldReconcileReport {
 }
 
 /**
- * Cron safety net for paid, held replacements: release the ones whose return
- * passed inspection, and retry holds Salla refused (only those — a status staff
+ * Cron (every 15 min) for paid, held replacements: release the ones whose
+ * return the carrier picked up, and retry holds Salla refused (only those — a status staff
  * changed by hand in Salla is never overwritten).
  */
 export async function reconcileExchangeHolds(deps: ExchangeFlowDeps = productionExchangeDeps): Promise<HoldReconcileReport> {
@@ -963,7 +987,7 @@ export type StaffReplacementResult =
  * Staff pick the replacement products in returns-management: the app creates
  * the Salla order (the exchange credit applied as a single-use coupon), WhatsApps
  * the payment link, and the order follows the customer-made path — paid → held
- * "تحت المراجعة حجز قطع" → return inspected good → "طلب جديد".
+ * "تحت المراجعة حجز قطع" → carrier picks up the return → "طلب جديد".
  */
 export async function createStaffReplacementOrder(
   requestId: string,

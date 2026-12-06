@@ -95,8 +95,8 @@ function isUniqueViolation(error: unknown): boolean {
  * Orders a packer may be given: "طلب جديد", paid, untouched, not blocked, and
  * not being changed by their customer right now (CustomerOrderChange hold), and
  * not waiting for its customer to complete the shipping info (ShippingInfoRequest).
- * A replacement order the returns app created waits until its return passed
- * inspection (exchangeOrderHoldActive) — the Salla hold status alone can lag the
+ * A replacement order the returns app created waits until the carrier picked up
+ * its return (exchangeOrderHoldActive) — the Salla hold status alone can lag the
  * payment webhook by a few seconds. Fully covered replacements stay "pending
  * payment" in Salla, so released ones are let through that filter. Orders
  * placed with a test coupon (Settings page) are left out entirely.

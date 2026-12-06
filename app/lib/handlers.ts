@@ -657,6 +657,13 @@ export async function process_salla_order_created(
   });
   // International order with an incomplete name/address: hold it and ask the customer.
   await maybeHoldIncompleteInternationalOrder({ merchantId: meta?.merchantId, order });
+  // App-created exchange orders: Salla reports the payment (Tamara, Apple Pay,
+  // mada…) as a second order.created, not order.updated.
+  if (meta?.merchantId) {
+    await syncExchangePaymentFromWebhook(String(meta.merchantId), meta?.orderId ?? order?.id?.toString?.() ?? null).catch(
+      (error) => log.error("Exchange payment sync failed", { orderId: order?.id, error })
+    );
+  }
 
   if (env.ZOKO_CUSTOMER_JOURNEY_ENABLED) {
     const queued = await enqueueCustomerJourneyEvent({

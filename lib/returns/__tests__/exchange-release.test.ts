@@ -4,6 +4,7 @@ import {
   decideExchangeRelease,
   exchangePieceFailed,
   exchangeReturnArrived,
+  carrierPickedUp,
   exchangeStatusMove,
   type ExchangeStatusIds,
   type ReleaseCandidate,
@@ -29,22 +30,28 @@ const held = (overrides: Partial<ReleaseCandidate> = {}): ReleaseCandidate => ({
 });
 
 test('arrival: carrier status, receivedAt, or any inspection', () => {
-  assert.equal(exchangeReturnArrived(held({ items: [{ type: 'exchange' }] })), false);
+  assert.equal(exchangeReturnArrived(held({ status: 'pending_review', items: [{ type: 'exchange' }] })), false);
   assert.equal(exchangeReturnArrived(held({ status: 'delivered', items: [] })), true);
   assert.equal(exchangeReturnArrived(held({ receivedAt: new Date(), items: [] })), true);
   assert.equal(exchangeReturnArrived(held()), true);
 });
 
-test('release needs an active hold, payment, and good exchanged pieces', () => {
+test('release needs an active hold, payment, and the carrier pickup', () => {
+  const waiting = { status: 'pending_review', items: [{ type: 'exchange' }] };
   assert.deepEqual(decideExchangeRelease(held()), { release: true });
   assert.deepEqual(decideExchangeRelease(held({ exchangeOrderHoldActive: false })), { release: false, reason: 'no_active_hold' });
   assert.deepEqual(decideExchangeRelease(held({ exchangePaymentStatus: 'pending' })), { release: false, reason: 'payment_pending' });
   assert.deepEqual(decideExchangeRelease(held({ exchangePaymentStatus: 'not_required' })), { release: true });
-  assert.deepEqual(decideExchangeRelease(held({ items: [{ type: 'exchange' }] })), { release: false, reason: 'shipment_not_received' });
-  assert.deepEqual(
-    decideExchangeRelease(held({ status: 'delivered', items: [{ type: 'exchange' }] })),
-    { release: false, reason: 'items_not_inspected' },
-  );
+  assert.deepEqual(decideExchangeRelease(held(waiting)), { release: false, reason: 'shipment_not_picked_up' });
+  // Before pickup: label made, contacted, address checks, failed attempts.
+  for (const code of ['100', '112', '114', '200', '204', 'PUX3', 'PUX43']) {
+    assert.deepEqual(decideExchangeRelease(held({ ...waiting, smsaLiveStatus: { code, description: 'x' } })), { release: false, reason: 'shipment_not_picked_up' }, code);
+  }
+  // Picked up: no inspection needed.
+  for (const code of ['201', '300', '604', 'PU', 'HIP', 'RTOPS', 'DL']) {
+    assert.deepEqual(decideExchangeRelease(held({ ...waiting, smsaLiveStatus: { code, description: 'x' } })), { release: true }, code);
+  }
+  assert.deepEqual(decideExchangeRelease(held({ ...waiting, status: 'shipped' })), { release: true });
   assert.deepEqual(
     decideExchangeRelease(held({ items: [{ type: 'exchange', conditionStatus: 'worn' }] })),
     { release: false, reason: 'items_failed' },
@@ -55,7 +62,15 @@ test('release needs an active hold, payment, and good exchanged pieces', () => {
   assert.deepEqual(decideExchangeRelease(held({ exchangeMode: 'coupon', items: mixed })), { release: false, reason: 'items_failed' });
 });
 
-test('force skips inspection but never payment', () => {
+test('carrier pickup: going back to the customer or cancelled is not a pickup', () => {
+  assert.equal(carrierPickedUp({ code: '608' }), false);
+  assert.equal(carrierPickedUp({ code: '609', description: 'RTO Delivered' }), false);
+  assert.equal(carrierPickedUp({ code: '102' }), false);
+  assert.equal(carrierPickedUp(null), false);
+  assert.equal(carrierPickedUp({ code: '210' }), true);
+});
+
+test('force skips pickup and inspection but never payment', () => {
   assert.deepEqual(decideExchangeRelease(held({ items: [{ type: 'exchange', conditionStatus: 'damaged' }] }), { force: true }), { release: true });
   assert.deepEqual(decideExchangeRelease(held({ exchangePaymentStatus: 'pending' }), { force: true }), { release: false, reason: 'payment_pending' });
 });
