@@ -189,7 +189,7 @@ export function DoneStep({
             <div className="crow">
               <span>
                 طلب الفستان البديل
-                <small>يُشحن لكِ بعد استلام شركة الشحن لقطعتك</small>
+                <small>يُشحن لكِ بعد استلام قطعتك المرتجعة</small>
               </span>
               <span className="v">#{exchangeOrder.orderNumber}</span>
             </div>

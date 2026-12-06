@@ -14,7 +14,8 @@ export type SettingKey =
   | 'erp_sync_delay_seconds'
   | 'zoko_webhook_processing_enabled'
   | 'availability_auto_notify_enabled'
-  | 'returns_exchange_orders_enabled';
+  | 'returns_exchange_orders_enabled'
+  | 'returns_exchange_release_trigger';
 
 interface SettingDefinition {
   key: SettingKey;
@@ -54,6 +55,12 @@ const SETTING_DEFINITIONS: SettingDefinition[] = [
     defaultValue: 'true',
     description:
       'Exchanges can become a replacement Salla order (customer form and staff). When false, every exchange is settled with a coupon only',
+  },
+  {
+    key: 'returns_exchange_release_trigger',
+    defaultValue: 'inspection',
+    description:
+      'When a paid replacement order leaves "تحت المراجعة حجز قطع" for "طلب جديد": inspection (return checked in the warehouse) or pickup (carrier picked up the return)',
   },
 ];
 

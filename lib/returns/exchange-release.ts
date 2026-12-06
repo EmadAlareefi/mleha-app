@@ -3,16 +3,28 @@
  * live status allows the move. Pure, so the rules are testable without Salla.
  *
  * A replacement order the app created waits in "تحت المراجعة حجز قطع" until the
- * customer has paid any difference AND the carrier has picked up the returned
- * pieces; then it goes to "طلب جديد" so order-prep packs it. An exchanged piece
- * already inspected as not good keeps it held (staff decide).
+ * customer has paid any difference AND the release trigger (returns setting)
+ * is met; then it goes to "طلب جديد" so order-prep packs it:
+ * - 'inspection' (default): the returned pieces are back and pass inspection.
+ * - 'pickup': the carrier has picked up the returned pieces. An exchanged piece
+ *   already inspected as not good still keeps it held (staff decide).
  */
 import { carrierDelivered } from './workflow';
+
+export type ExchangeReleaseTrigger = 'inspection' | 'pickup';
+export const DEFAULT_EXCHANGE_RELEASE_TRIGGER: ExchangeReleaseTrigger = 'inspection';
+
+/** The stored setting value; anything unknown falls back to the default. */
+export function parseExchangeReleaseTrigger(value: unknown): ExchangeReleaseTrigger {
+  return value === 'pickup' ? 'pickup' : DEFAULT_EXCHANGE_RELEASE_TRIGGER;
+}
 
 export type ReleaseBlock =
   | 'no_active_hold'
   | 'payment_pending'
+  | 'shipment_not_received'
   | 'shipment_not_picked_up'
+  | 'items_not_inspected'
   | 'items_failed';
 
 export interface ReleasePiece {
@@ -35,7 +47,9 @@ export interface ReleaseCandidate {
 export const RELEASE_BLOCK_LABELS: Record<ReleaseBlock, string> = {
   no_active_hold: 'لا يوجد طلب بديل محجوز',
   payment_pending: 'العميل لم يدفع الفرق بعد',
+  shipment_not_received: 'لم تصل القطعة المرتجعة للمستودع بعد',
   shipment_not_picked_up: 'لم تستلم شركة الشحن القطعة المرتجعة من العميل بعد',
+  items_not_inspected: 'لم يكتمل فحص القطعة المرتجعة',
   items_failed: 'القطعة المرتجعة ليست بحالة جيدة',
 };
 
@@ -91,21 +105,30 @@ export function exchangePieceFailed(request: Pick<ReleaseCandidate, 'exchangeMod
 }
 
 /**
- * Whether the hold can be lifted now: paid, and the carrier picked up the
- * return. `force` is staff choosing to ship anyway (not picked up yet, or a
- * failed piece); payment is still required.
+ * Whether the hold can be lifted now: paid, and the release trigger met (see
+ * the top of this file). `force` is staff choosing to ship anyway; payment is
+ * still required.
  */
 export function decideExchangeRelease(
   request: ReleaseCandidate,
-  options: { force?: boolean } = {},
+  options: { force?: boolean; trigger?: ExchangeReleaseTrigger } = {},
 ): { release: true } | { release: false; reason: ReleaseBlock } {
   if (!request.exchangeOrderId || !request.exchangeOrderHoldActive) return { release: false, reason: 'no_active_hold' };
   if (request.exchangeMode === 'order' && !PAID.has(request.exchangePaymentStatus || '')) {
     return { release: false, reason: 'payment_pending' };
   }
   if (options.force) return { release: true };
-  if (exchangePieceFailed(request)) return { release: false, reason: 'items_failed' };
-  if (!exchangeReturnPickedUp(request)) return { release: false, reason: 'shipment_not_picked_up' };
+  if ((options.trigger ?? DEFAULT_EXCHANGE_RELEASE_TRIGGER) === 'pickup') {
+    if (exchangePieceFailed(request)) return { release: false, reason: 'items_failed' };
+    if (!exchangeReturnPickedUp(request)) return { release: false, reason: 'shipment_not_picked_up' };
+    return { release: true };
+  }
+  if (!exchangeReturnArrived(request)) return { release: false, reason: 'shipment_not_received' };
+  const pieces = gatingPieces(request);
+  if (pieces.length === 0 || pieces.some((item) => !item.conditionStatus)) {
+    return { release: false, reason: 'items_not_inspected' };
+  }
+  if (pieces.some((item) => item.conditionStatus !== 'good')) return { release: false, reason: 'items_failed' };
   return { release: true };
 }
 

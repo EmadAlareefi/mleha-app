@@ -146,6 +146,7 @@ function setup(request: Row, overrides: Partial<ExchangeFlowDeps> = {}) {
       calls.echoed.push(args);
     },
     computeCredit: async () => ({ credit: Number(state.request.exchangeCreditAmount) || 0, currency: 'SAR' }),
+    releaseTrigger: async () => 'inspection',
     now: () => new Date('2026-11-04T10:00:00Z'),
     ...overrides,
   };
@@ -422,15 +423,17 @@ test('the cron never re-holds an order staff moved by hand (no hold-failed marke
   assert.equal(calls.status.length, 0);
 });
 
-test('release waits for payment and for the carrier pickup; the returned piece does not matter', async () => {
+test('release waits for payment and for the exchanged piece; the returned piece does not matter', async () => {
   const unpaid = setup({ ...paidHeld, exchangePaymentStatus: 'pending', items: [{ id: 'i1', type: 'exchange', conditionStatus: 'good' }] });
   assert.equal((await releaseExchangeOrderHold('r1', {}, unpaid.deps)).reason, 'payment_pending');
   // Forcing still needs the money.
   assert.equal((await releaseExchangeOrderHold('r1', { force: true }, unpaid.deps)).reason, 'payment_pending');
 
-  const uninspected = [{ id: 'i1', type: 'exchange', conditionStatus: null }, { id: 'i2', type: 'return', conditionStatus: null }];
-  const notPickedUp = setup({ ...paidHeld, items: uninspected });
-  assert.equal((await releaseExchangeOrderHold('r1', {}, notPickedUp.deps)).reason, 'shipment_not_picked_up');
+  // Default rule: picked up and even received is not enough without inspection.
+  const notInspected = setup({ ...paidHeld, status: 'delivered' });
+  assert.equal((await releaseExchangeOrderHold('r1', {}, notInspected.deps)).reason, 'items_not_inspected');
+  const notArrived = setup({ ...paidHeld, items: [{ id: 'i1', type: 'exchange', conditionStatus: null }], smsaLiveStatus: { code: '201' } });
+  assert.equal((await releaseExchangeOrderHold('r1', {}, notArrived.deps)).reason, 'shipment_not_received');
 
   // The damaged piece is a *return* piece: it does not block the replacement.
   const { state, calls, deps } = setup(
@@ -645,10 +648,10 @@ test('an overdue order Salla moved out of "بإنتظار الدفع" without a 
   assert.deepEqual(calls.cancelled, []);
 });
 
-test('paid replacement stays held until the carrier picks up the return, then goes to "طلب جديد" uninspected', async () => {
+test('pickup setting: paid replacement stays held until the carrier picks up the return, then goes to "طلب جديد" uninspected', async () => {
   const before = setup(
     { ...paidHeld, items: [{ id: 'i1', type: 'exchange', conditionStatus: null }], smsaLiveStatus: { code: '204', description: 'Pickup Failed' } },
-    { getOrder: async () => heldLive },
+    { getOrder: async () => heldLive, releaseTrigger: async () => 'pickup' },
   );
   const report = await runExchangePaymentMaintenance(before.deps);
   assert.equal(report.holdsReleased, 0);
@@ -657,7 +660,7 @@ test('paid replacement stays held until the carrier picks up the return, then go
 
   const after = setup(
     { ...paidHeld, items: [{ id: 'i1', type: 'exchange', conditionStatus: null }], smsaLiveStatus: { code: '201', description: 'Pickup Completed' } },
-    { getOrder: async () => heldLive },
+    { getOrder: async () => heldLive, releaseTrigger: async () => 'pickup' },
   );
   const released = await runExchangePaymentMaintenance(after.deps);
   assert.equal(released.holdsReleased, 1);
@@ -674,4 +677,20 @@ test('paid before pickup: held on "تحت المراجعة حجز قطع", not l
   assert.equal(state.request.exchangePaymentStatus, 'paid');
   assert.equal(state.request.exchangeOrderHoldActive, true);
   assert.deepEqual(calls.status[0], ['m1', '777', Number(HOLD)]);
+});
+
+test('default setting: a picked-up return does not release the paid replacement; inspection does', async () => {
+  const pickedUp = setup(
+    { ...paidHeld, items: [{ id: 'i1', type: 'exchange', conditionStatus: null }], smsaLiveStatus: { code: '201', description: 'Pickup Completed' } },
+    { getOrder: async () => heldLive },
+  );
+  assert.equal((await runExchangePaymentMaintenance(pickedUp.deps)).holdsReleased, 0);
+  assert.equal(pickedUp.state.request.exchangeOrderHoldActive, true);
+
+  const inspected = setup(
+    { ...paidHeld, status: 'delivered', items: [{ id: 'i1', type: 'exchange', conditionStatus: 'good' }] },
+    { getOrder: async () => heldLive },
+  );
+  assert.equal((await runExchangePaymentMaintenance(inspected.deps)).holdsReleased, 1);
+  assert.deepEqual(inspected.calls.status[0], ['m1', '777', Number(NEW_ORDER)]);
 });

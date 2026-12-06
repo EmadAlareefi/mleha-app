@@ -11,6 +11,23 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Switch } from '@/components/ui/switch';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+
+type ReleaseTrigger = 'inspection' | 'pickup';
+
+const RELEASE_TRIGGER_OPTIONS: { value: ReleaseTrigger; label: string; description: string }[] = [
+  {
+    value: 'inspection',
+    label: 'بعد فحص القطعة المرتجعة في المستودع (الافتراضي)',
+    description: 'يبقى الطلب البديل محجوزاً حتى تصل القطعة المرتجعة للمستودع وتُفحص بحالة جيدة.',
+  },
+  {
+    value: 'pickup',
+    label: 'عند استلام شركة الشحن للقطعة المرتجعة',
+    description:
+      'يتحول الطلب البديل إلى «طلب جديد» خلال 15 دقيقة من استلام شركة الشحن للقطعة من العميل، قبل فحصها. يبقى محجوزاً إن فُحصت القطعة المستبدلة ووُجدت غير سليمة.',
+  },
+];
 
 export default function SettingsPage() {
   const { data: session } = useSession();
@@ -19,6 +36,7 @@ export default function SettingsPage() {
   const [allowMultipleRequests, setAllowMultipleRequests] = useState(false);
   const [zokoWebhookProcessingEnabled, setZokoWebhookProcessingEnabled] = useState(true);
   const [exchangeOrdersEnabled, setExchangeOrdersEnabled] = useState(true);
+  const [releaseTrigger, setReleaseTrigger] = useState<ReleaseTrigger>('inspection');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -29,11 +47,18 @@ export default function SettingsPage() {
     setError('');
 
     try {
-      const [multipleResponse, zokoResponse, exchangeOrdersResponse] = await Promise.all([
+      const [multipleResponse, zokoResponse, exchangeOrdersResponse, releaseTriggerResponse] = await Promise.all([
         fetch('/api/settings?key=allow_multiple_return_requests'),
         fetch('/api/settings?key=zoko_webhook_processing_enabled'),
         fetch('/api/settings?key=returns_exchange_orders_enabled'),
+        fetch('/api/settings?key=returns_exchange_release_trigger'),
       ]);
+
+      // Not saved yet = after inspection (the default).
+      if (releaseTriggerResponse.ok) {
+        const releaseTriggerData = await releaseTriggerResponse.json();
+        setReleaseTrigger(releaseTriggerData.setting?.value === 'pickup' ? 'pickup' : 'inspection');
+      }
 
       if (multipleResponse.ok) {
         const multipleData = await multipleResponse.json();
@@ -86,6 +111,12 @@ export default function SettingsPage() {
           errorMessage: 'فشل حفظ إعدادات الطلبات البديلة',
         },
         {
+          key: 'returns_exchange_release_trigger',
+          value: releaseTrigger,
+          description: 'متى يتحول الطلب البديل المدفوع من «تحت المراجعة حجز قطع» إلى «طلب جديد»: inspection = بعد الفحص في المستودع، pickup = عند استلام شركة الشحن',
+          errorMessage: 'فشل حفظ توقيت إرسال الطلب البديل',
+        },
+        {
           key: 'zoko_webhook_processing_enabled',
           value: zokoWebhookProcessingEnabled.toString(),
           description: 'معالجة رسائل وأحداث Zoko الواردة من الويب هوك',
@@ -128,7 +159,7 @@ export default function SettingsPage() {
         <Card className="rounded-lg">
           <CardHeader>
             <CardTitle>إعدادات الإرجاع</CardTitle>
-            <CardDescription>تحكم بقواعد تكرار طلبات الإرجاع.</CardDescription>
+            <CardDescription>تحكم بقواعد طلبات الإرجاع والاستبدال.</CardDescription>
           </CardHeader>
           <CardContent>
             <FieldGroup>
@@ -160,6 +191,34 @@ export default function SettingsPage() {
                   onCheckedChange={setExchangeOrdersEnabled}
                   disabled={loading || saving}
                 />
+              </Field>
+              <Field className="rounded-lg border p-4">
+                <div>
+                  <FieldLabel>متى يُرسل الطلب البديل للتجهيز</FieldLabel>
+                  <FieldDescription>
+                    بعد دفع الفرق يبقى الطلب البديل على «تحت المراجعة حجز قطع»، ثم يتحول إلى «طلب جديد» ليجهّزه المستودع عند:
+                  </FieldDescription>
+                </div>
+                <RadioGroup
+                  value={releaseTrigger}
+                  onValueChange={(value) => setReleaseTrigger(value === 'pickup' ? 'pickup' : 'inspection')}
+                  disabled={loading || saving}
+                  className="mt-2"
+                >
+                  {RELEASE_TRIGGER_OPTIONS.map((option) => (
+                    <label
+                      key={option.value}
+                      htmlFor={`releaseTrigger-${option.value}`}
+                      className="flex cursor-pointer items-start gap-3 rounded-md border p-3 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-primary/5"
+                    >
+                      <RadioGroupItem id={`releaseTrigger-${option.value}`} value={option.value} className="mt-1" />
+                      <span className="space-y-1">
+                        <span className="block text-sm font-medium">{option.label}</span>
+                        <span className="block text-sm text-muted-foreground">{option.description}</span>
+                      </span>
+                    </label>
+                  ))}
+                </RadioGroup>
               </Field>
             </FieldGroup>
 

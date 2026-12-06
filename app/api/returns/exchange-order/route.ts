@@ -195,7 +195,7 @@ export async function POST(request: NextRequest) {
             : ' لم يُرسل رابط الدفع تلقائياً؛ انسخيه وأرسليه للعميل.'
           : result.released
             ? ' الرصيد يغطي الطلب وأُرسل للتجهيز مباشرة.'
-            : ' الرصيد يغطي الطلب، وسيُحجز حتى تستلم شركة الشحن القطعة المرتجعة.';
+            : ' الرصيد يغطي الطلب، وسيُحجز حتى استلام القطعة المرتجعة.';
         return NextResponse.json({
           success: true,
           message: `تم إنشاء الطلب البديل #${result.orderNumber}.${linkNote}`,

@@ -8,6 +8,7 @@ import { env } from '@/app/lib/env';
 import { notifyExchangeCoupon } from '@/app/lib/returns/coupon-notification';
 import { computeRequestAmounts } from '@/app/lib/returns/exchange-coupon';
 import { withStaffLock, STAFF_LOCK_MESSAGE } from '@/app/lib/returns/request-lock';
+import { getSetting } from '@/app/lib/settings';
 import {
   cancelExchangeOrder,
   createPendingExchangeOrder,
@@ -25,6 +26,8 @@ import { ORIGINAL_SALLA_STATUSES, STATUS_IDS } from '@/SALLA_ORDER_STATUSES';
 import {
   decideExchangeRelease,
   exchangePieceFailed,
+  parseExchangeReleaseTrigger,
+  type ExchangeReleaseTrigger,
   exchangeStatusMove,
   RELEASE_BLOCK_LABELS,
   type ExchangeStatusIds,
@@ -109,6 +112,8 @@ export interface ExchangeFlowDeps {
    * order-prep queue sees it even if the following webhook is missed.
    */
   echoMirrorStatus(merchantId: string, orderId: string, statusId: number): Promise<void>;
+  /** Returns setting: release held replacements after inspection or at carrier pickup. */
+  releaseTrigger(): Promise<ExchangeReleaseTrigger>;
   now(): Date;
 }
 
@@ -158,6 +163,7 @@ export const productionExchangeDeps: ExchangeFlowDeps = {
     return { credit: amounts.couponAmount, currency: amounts.currency };
   },
   notifyCoupon: notifyExchangeCoupon,
+  releaseTrigger: async () => parseExchangeReleaseTrigger(await getSetting('returns_exchange_release_trigger')),
   async echoMirrorStatus(merchantId, orderId, statusId) {
     const echo = statusEcho(statusId);
     if (!echo) return;
@@ -438,7 +444,7 @@ export async function applyExchangeOrderState(
     });
     if (claimed.count === 0) return 'unchanged';
     // Paid: Salla has just moved it to "طلب جديد". Release it right away if the
-    // carrier already picked up the return; otherwise hold it until it does, or the
+    // release trigger is already met; otherwise hold it until it is, or the
     // warehouse would start preparing it.
     await settlePaidExchangeOrder(request.id, state, deps).catch((error) =>
       log.error('Failed to hold or release paid exchange order', { requestId: request.id, error }),
@@ -693,7 +699,7 @@ export async function applyExchangeHold(
   // Packed, cancelled or moved by hand in Salla: never fight it, tell staff.
   const message =
     move === 'progressed'
-      ? `بدأ تجهيز أو شحن الطلب البديل في سلة (${liveLabel(live)}) قبل استلام شركة الشحن للمرتجع.`
+      ? `بدأ تجهيز أو شحن الطلب البديل في سلة (${liveLabel(live)}) قبل استلام المرتجع.`
       : move === 'cancelled'
         ? 'الطلب البديل ملغي في سلة.'
         : `حالة الطلب البديل في سلة تغيّرت يدوياً (${liveLabel(live)})، لم يتم حجزه.`;
@@ -701,12 +707,12 @@ export async function applyExchangeHold(
   return 'skipped';
 }
 
-/** After payment: release now when the carrier already picked up the return, else hold. */
+/** After payment: release now when the release trigger is already met, else hold. */
 async function settlePaidExchangeOrder(requestId: string, live: ExchangeOrderState, deps: ExchangeFlowDeps) {
   const fresh = await deps.db.returnRequest.findUnique({ where: { id: requestId }, include: { items: true } });
   if (!fresh) return;
   const candidate = { ...fresh, items: (fresh as any).items ?? [] };
-  if (decideExchangeRelease(candidate).release) {
+  if (decideExchangeRelease(candidate, { trigger: await deps.releaseTrigger() }).release) {
     await releaseExchangeOrderHold(requestId, { source: 'payment', live }, deps);
     return;
   }
@@ -732,7 +738,7 @@ export interface ReleaseResult {
 
 /**
  * Moves a held replacement order to "طلب جديد" so order-prep packs it, once
- * payment is settled and the carrier picked up the return (or `force`).
+ * payment is settled and the release trigger is met (or `force`).
  * Compare-and-set against Salla's live status; idempotent.
  */
 export async function releaseExchangeOrderHold(
@@ -743,7 +749,7 @@ export async function releaseExchangeOrderHold(
   const request = await deps.db.returnRequest.findUnique({ where: { id: requestId }, include: { items: true } });
   if (!request) return { released: false, reason: 'not_found', message: 'طلب الإرجاع غير موجود' };
   const candidate = { ...request, items: (request as any).items ?? [] };
-  const decision = decideExchangeRelease(candidate, { force: options.force });
+  const decision = decideExchangeRelease(candidate, { force: options.force, trigger: await deps.releaseTrigger() });
   if (!decision.release) {
     return { released: false, reason: decision.reason, message: RELEASE_BLOCK_LABELS[decision.reason] };
   }
@@ -856,7 +862,7 @@ export interface HoldReconcileReport {
 
 /**
  * Cron (every 15 min) for paid, held replacements: release the ones whose
- * return the carrier picked up, and retry holds Salla refused (only those — a status staff
+ * release trigger is met, and retry holds Salla refused (only those — a status staff
  * changed by hand in Salla is never overwritten).
  */
 export async function reconcileExchangeHolds(deps: ExchangeFlowDeps = productionExchangeDeps): Promise<HoldReconcileReport> {
@@ -871,10 +877,11 @@ export async function reconcileExchangeHolds(deps: ExchangeFlowDeps = production
     include: { items: true },
     take: 50,
   });
+  const trigger = held.length > 0 ? await deps.releaseTrigger() : undefined;
   await mapWithConcurrency(held, 5, async (request) => {
     try {
       const candidate = { ...request, items: (request as any).items ?? [] };
-      if (decideExchangeRelease(candidate).release) {
+      if (decideExchangeRelease(candidate, { trigger }).release) {
         const result = await releaseExchangeOrderHold(request.id, { source: 'cron' }, deps);
         if (result.released) report.released++;
         return;
@@ -987,7 +994,7 @@ export type StaffReplacementResult =
  * Staff pick the replacement products in returns-management: the app creates
  * the Salla order (the exchange credit applied as a single-use coupon), WhatsApps
  * the payment link, and the order follows the customer-made path — paid → held
- * "تحت المراجعة حجز قطع" → carrier picks up the return → "طلب جديد".
+ * "تحت المراجعة حجز قطع" → release trigger met (setting) → "طلب جديد".
  */
 export async function createStaffReplacementOrder(
   requestId: string,
