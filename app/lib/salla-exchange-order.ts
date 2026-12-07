@@ -180,10 +180,18 @@ export function toOrderState(order: any): ExchangeOrderState {
   };
 }
 
-/** Paid means something was due and nothing is left to pay. */
+/**
+ * Paid means nothing is left to pay and Salla has moved the order out of
+ * "بإنتظار الدفع". A total of 0 counts too: a coupon applied at checkout can
+ * cover the whole amount, and Salla then completes the order as "free"
+ * (304860264 went to "طلب جديد" that way, was never held, and the warehouse
+ * could have shipped it).
+ */
 export function isOrderPaid(state: ExchangeOrderState): boolean {
+  if (!state.statusSlug || state.statusSlug === 'payment_pending') return false;
   if (state.statusSlug === 'canceled' || state.statusSlug === 'deleted') return false;
-  return state.total > 0 && state.remainingAmount <= 0 && state.statusSlug !== 'payment_pending';
+  if (state.total <= 0) return true;
+  return state.remainingAmount <= 0;
 }
 
 export async function createPendingExchangeOrder(merchantId: string, input: CreateExchangeOrderInput) {

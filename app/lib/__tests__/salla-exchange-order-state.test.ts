@@ -53,3 +53,21 @@ test('has_remaining_amount false without the full amount paid is still unpaid', 
   assert.equal(state.remainingAmount, 75);
   assert.equal(isOrderPaid(state), false);
 });
+
+test('a coupon at checkout that covers everything (total 0, "free") is paid (304860264)', () => {
+  const state = toOrderState({
+    id: 1,
+    status: { slug: 'under_review', customized: { id: 449146439 } },
+    amounts: { total: { amount: 0, currency: 'SAR' } },
+    payment_method: 'free',
+    payment_actions: { remaining_action: { remaining_amount: null, has_remaining_amount: false, paid_amount: { amount: 0 }, checkout_url: '' } },
+  });
+  assert.equal(isOrderPaid(state), true);
+});
+
+test('a total-0 order still awaiting payment, or with no status at all, is not paid', () => {
+  const base = { id: 1, amounts: { total: { amount: 0 } } };
+  assert.equal(isOrderPaid(toOrderState({ ...base, status: { slug: 'payment_pending' } })), false);
+  assert.equal(isOrderPaid(toOrderState(base)), false);
+  assert.equal(isOrderPaid(toOrderState({})), false);
+});
