@@ -73,6 +73,18 @@ const STATUS_LABELS: Record<string, string> = {
 const toLatinDigits = (value: string) =>
   value.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
 
+/** Typed input: keep digits only (Arabic/Persian digits become Latin). */
+const digitsOnly = (value: string) => toLatinDigits(value).replace(/\D/g, '');
+
+/**
+ * Pasted text such as «رقم طلبك #251263484» or a whole confirmation message:
+ * take the longest run of digits so words, symbols and dates don't stick to the number.
+ */
+const orderNumberFromPaste = (value: string) => {
+  const runs = toLatinDigits(value).match(/\d+/g) ?? [];
+  return runs.reduce((best, run) => (run.length > best.length ? run : best), '');
+};
+
 const validMobile = (value: string) => /^05\d{8}$/.test(value) || /^(?:\+|00)?9665\d{8}$/.test(value);
 
 /** Order-level screens (40/41 and the waiting states), from the order's stage. */
@@ -621,7 +633,13 @@ export default function ReturnsPage() {
             placeholder="251263484"
             value={orderNumber}
             disabled={searching}
-            onChange={(event) => setOrderNumber(event.target.value)}
+            onChange={(event) => setOrderNumber(digitsOnly(event.target.value))}
+            onPaste={(event) => {
+              const pasted = orderNumberFromPaste(event.clipboardData.getData('text'));
+              if (!pasted) return;
+              event.preventDefault();
+              setOrderNumber(pasted);
+            }}
           />
           {searchErrors.order ? (
             <div className="err-t">{searchErrors.order}</div>
@@ -641,7 +659,7 @@ export default function ReturnsPage() {
             maxLength={14}
             value={mobile}
             disabled={searching}
-            onChange={(event) => setMobile(event.target.value)}
+            onChange={(event) => setMobile(toLatinDigits(event.target.value).replace(/[^\d+]/g, ''))}
           />
           {searchErrors.mobile && <div className="err-t">{searchErrors.mobile}</div>}
           <button type="submit" className="btn" style={{ marginTop: 16 }} disabled={searching}>
