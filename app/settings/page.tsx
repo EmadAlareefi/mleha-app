@@ -14,13 +14,22 @@ import { Switch } from '@/components/ui/switch';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Input } from '@/components/ui/input';
 
-type ReleaseTrigger = 'inspection' | 'pickup';
+type ReleaseTrigger = 'inspection' | 'arrival' | 'pickup';
+
+const toReleaseTrigger = (value: unknown): ReleaseTrigger =>
+  value === 'pickup' || value === 'arrival' ? value : 'inspection';
 
 const RELEASE_TRIGGER_OPTIONS: { value: ReleaseTrigger; label: string; description: string }[] = [
   {
     value: 'inspection',
     label: 'بعد فحص القطعة المرتجعة في المستودع (الافتراضي)',
     description: 'يبقى الطلب البديل محجوزاً حتى تصل القطعة المرتجعة للمستودع وتُفحص بحالة جيدة.',
+  },
+  {
+    value: 'arrival',
+    label: 'عند وصول الشحنة المرتجعة للمستودع',
+    description:
+      'يبقى الطلب البديل محجوزاً حتى تصل الشحنة المرتجعة للمستودع (سلّمتها شركة الشحن أو استلمها الفريق)، ثم يتحول إلى «طلب جديد» خلال 15 دقيقة دون انتظار الفحص. يبقى محجوزاً إن فُحصت القطعة المستبدلة ووُجدت غير سليمة.',
   },
   {
     value: 'pickup',
@@ -66,7 +75,7 @@ export default function SettingsPage() {
       // Not saved yet = after inspection (the default).
       if (releaseTriggerResponse.ok) {
         const releaseTriggerData = await releaseTriggerResponse.json();
-        setReleaseTrigger(releaseTriggerData.setting?.value === 'pickup' ? 'pickup' : 'inspection');
+        setReleaseTrigger(toReleaseTrigger(releaseTriggerData.setting?.value));
       }
 
       if (multipleResponse.ok) {
@@ -221,7 +230,7 @@ export default function SettingsPage() {
                 </div>
                 <RadioGroup
                   value={releaseTrigger}
-                  onValueChange={(value) => setReleaseTrigger(value === 'pickup' ? 'pickup' : 'inspection')}
+                  onValueChange={(value) => setReleaseTrigger(toReleaseTrigger(value))}
                   disabled={loading || saving}
                   className="mt-2"
                 >

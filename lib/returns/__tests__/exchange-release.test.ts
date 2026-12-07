@@ -82,8 +82,31 @@ test('pickup setting: release at carrier pickup, without inspection', () => {
   );
 });
 
+test('arrival setting: release once the return shipment is at the warehouse, before inspection', () => {
+  const arrival = { trigger: 'arrival' as const };
+  const waiting = { status: 'shipped', items: [{ type: 'exchange' }] };
+  // Picked up and in transit is not enough.
+  for (const code of ['201', '300', '602', 'PU', 'HIP']) {
+    assert.deepEqual(decideExchangeRelease(held({ ...waiting, smsaLiveStatus: { code, description: 'x' } }), arrival), { release: false, reason: 'shipment_not_received' }, code);
+  }
+  // Carrier delivered it to us, or staff marked it received/delivered.
+  for (const code of ['604', 'DL']) {
+    assert.deepEqual(decideExchangeRelease(held({ ...waiting, smsaLiveStatus: { code, description: 'x' } }), arrival), { release: true }, code);
+  }
+  assert.deepEqual(decideExchangeRelease(held({ ...waiting, status: 'delivered' }), arrival), { release: true });
+  assert.deepEqual(decideExchangeRelease(held({ ...waiting, receivedAt: new Date() }), arrival), { release: true });
+  // Free or paid, an unpaid difference still blocks; a failed piece still holds.
+  assert.deepEqual(decideExchangeRelease(held({ ...waiting, status: 'delivered', exchangePaymentStatus: 'pending' }), arrival), { release: false, reason: 'payment_pending' });
+  assert.deepEqual(decideExchangeRelease(held({ ...waiting, status: 'delivered', exchangePaymentStatus: 'not_required' }), arrival), { release: true });
+  assert.deepEqual(
+    decideExchangeRelease(held({ status: 'delivered', items: [{ type: 'exchange', conditionStatus: 'worn' }] }), arrival),
+    { release: false, reason: 'items_failed' },
+  );
+});
+
 test('the stored setting falls back to inspection', () => {
   assert.equal(parseExchangeReleaseTrigger('pickup'), 'pickup');
+  assert.equal(parseExchangeReleaseTrigger('arrival'), 'arrival');
   assert.equal(parseExchangeReleaseTrigger('inspection'), 'inspection');
   assert.equal(parseExchangeReleaseTrigger(''), 'inspection');
   assert.equal(parseExchangeReleaseTrigger(undefined), 'inspection');

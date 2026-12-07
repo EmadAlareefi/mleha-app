@@ -61,7 +61,7 @@ const SETTING_DEFINITIONS: SettingDefinition[] = [
     key: 'returns_exchange_release_trigger',
     defaultValue: 'inspection',
     description:
-      'When a paid replacement order leaves "تحت المراجعة حجز قطع" for "طلب جديد": inspection (return checked in the warehouse) or pickup (carrier picked up the return)',
+      'When a paid replacement order leaves "تحت المراجعة حجز قطع" for "طلب جديد": inspection (return checked in the warehouse), arrival (return shipment at the warehouse) or pickup (carrier picked up the return)',
   },
   {
     key: 'returns_exchange_hold_max_hours',

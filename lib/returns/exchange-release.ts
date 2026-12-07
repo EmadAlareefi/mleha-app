@@ -6,17 +6,20 @@
  * customer has paid any difference AND the release trigger (returns setting)
  * is met; then it goes to "طلب جديد" so order-prep packs it:
  * - 'inspection' (default): the returned pieces are back and pass inspection.
+ * - 'arrival': the return shipment is at the warehouse (carrier delivered it,
+ *   or staff received or inspected it), before inspection. An exchanged piece
+ *   already inspected as not good still keeps it held.
  * - 'pickup': the carrier has picked up the returned pieces. An exchanged piece
  *   already inspected as not good still keeps it held (staff decide).
  */
 import { carrierDelivered } from './workflow';
 
-export type ExchangeReleaseTrigger = 'inspection' | 'pickup';
+export type ExchangeReleaseTrigger = 'inspection' | 'arrival' | 'pickup';
 export const DEFAULT_EXCHANGE_RELEASE_TRIGGER: ExchangeReleaseTrigger = 'inspection';
 
 /** The stored setting value; anything unknown falls back to the default. */
 export function parseExchangeReleaseTrigger(value: unknown): ExchangeReleaseTrigger {
-  return value === 'pickup' ? 'pickup' : DEFAULT_EXCHANGE_RELEASE_TRIGGER;
+  return value === 'pickup' || value === 'arrival' ? value : DEFAULT_EXCHANGE_RELEASE_TRIGGER;
 }
 
 export type ReleaseBlock =
@@ -60,6 +63,11 @@ export function exchangeReturnArrived(request: ReleaseCandidate): boolean {
   if (request.status === 'delivered' || request.status === 'completed') return true;
   if (request.receivedAt) return true;
   return request.items.some((item) => Boolean(item.conditionStatus));
+}
+
+/** The return shipment is at the warehouse: the carrier delivered it, or staff have it. */
+export function exchangeReturnAtWarehouse(request: ReleaseCandidate): boolean {
+  return exchangeReturnArrived(request) || carrierDelivered(request.smsaLiveStatus);
 }
 
 // AJEX: picked up (201/210), at a hub or in transit (300–305), out for or
@@ -118,7 +126,13 @@ export function decideExchangeRelease(
     return { release: false, reason: 'payment_pending' };
   }
   if (options.force) return { release: true };
-  if ((options.trigger ?? DEFAULT_EXCHANGE_RELEASE_TRIGGER) === 'pickup') {
+  const trigger = options.trigger ?? DEFAULT_EXCHANGE_RELEASE_TRIGGER;
+  if (trigger === 'arrival') {
+    if (exchangePieceFailed(request)) return { release: false, reason: 'items_failed' };
+    if (!exchangeReturnAtWarehouse(request)) return { release: false, reason: 'shipment_not_received' };
+    return { release: true };
+  }
+  if (trigger === 'pickup') {
     if (exchangePieceFailed(request)) return { release: false, reason: 'items_failed' };
     if (!exchangeReturnPickedUp(request)) return { release: false, reason: 'shipment_not_picked_up' };
     return { release: true };
