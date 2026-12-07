@@ -509,6 +509,13 @@ export default function ReturnsPage() {
       return;
     }
     const data = await response.json().catch(() => null);
+    const createdRequest = response.ok ? (data?.returnRequest as CreatedReturn | undefined) : undefined;
+    // A difference to pay: go straight to the payment page (the link also goes out on WhatsApp).
+    const payUrl = createdRequest?.exchangeOrder?.created ? createdRequest.exchangeOrder.paymentUrl : null;
+    if (payUrl && Number(createdRequest?.exchangeOrder?.amountDue) > 0) {
+      window.location.assign(payUrl);
+      return;
+    }
     setSubmitting(false);
     if (!response.ok || !data) {
       if (!data || response.status >= 502) {
@@ -520,8 +527,10 @@ export default function ReturnsPage() {
       setSubmitError(data.message || data.error || 'حدث خطأ غير متوقع، حاولي مرة أخرى.');
       return;
     }
-    const createdRequest = data.returnRequest as CreatedReturn;
-    // The payment link (if any) goes out on WhatsApp; the done screen links it too.
+    if (!createdRequest) {
+      setScreen('sendfail');
+      return;
+    }
     const ordered = Boolean(createdRequest?.exchangeOrder?.created);
     setDoneLines(
       chosen.map(({ view, state }) => ({

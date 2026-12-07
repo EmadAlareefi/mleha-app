@@ -245,7 +245,10 @@ export function buildBarCalc(money: Money): BarCalc {
 
   // Each shipment costs Mleha one leg; the customer pays only the fee.
   const sar = currency.trim().toUpperCase() === 'SAR';
-  const legs = [`${ar(RETURN_SHIPMENT_LEG_FEE)} للشحنة الأولى`, `${ar(RETURN_SHIPMENT_LEG_FEE)} ${hasReturn ? 'لشحنة الاسترجاع' : 'لشحنة الاستبدال'}`];
+  // Paid shipping on the original order: say it is that shipment, so the fee reads clearly.
+  const firstLeg =
+    split.originalShipping > 0 ? `${ar(RETURN_SHIPMENT_LEG_FEE)} رسوم الشحنة المدفوعة التي وصلت إليكِ` : `${ar(RETURN_SHIPMENT_LEG_FEE)} للشحنة الأولى`;
+  const legs = [firstLeg, `${ar(RETURN_SHIPMENT_LEG_FEE)} ${hasReturn ? 'لشحنة الاسترجاع' : 'لشحنة الاستبدال'}`];
   if (ordering) legs.push(`${ar(RETURN_SHIPMENT_LEG_FEE)} للشحنة الجديدة`);
   const was = legs.length * RETURN_SHIPMENT_LEG_FEE;
   const shared = sar && was - split.processingFee >= 0.01;

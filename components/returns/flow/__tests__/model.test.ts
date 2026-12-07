@@ -103,3 +103,16 @@ test('repeat exchange: 60 fee is the full price of two shipments, nothing struck
   assert.equal(fee?.was, undefined);
   assert.equal(calc.amount, 259);
 });
+
+test('paid original shipping: the first leg names the shipment that reached her', () => {
+  const paid = calcFor([{ view: view('a', 319), state: piece({ how: 'coupon' }) }], {
+    amounts: { total: { amount: 349, currency: 'SAR' }, shipping_cost: { amount: 30, currency: 'SAR' } } as ReturnsOrder['amounts'],
+  });
+  const fee = paid.calc.rows.find((row) => row.label === 'رسوم الشحن');
+  assert.ok(paid.money.split.originalShipping > 0);
+  assert.match(fee?.breakdown?.[0] ?? '', /رسوم الشحنة المدفوعة التي وصلت إليكِ$/);
+
+  const free = calcFor([{ view: view('a', 319), state: piece({ how: 'coupon' }) }]);
+  const freeFee = free.calc.rows.find((row) => row.label === 'رسوم الشحن');
+  assert.match(freeFee?.breakdown?.[0] ?? '', /للشحنة الأولى$/);
+});

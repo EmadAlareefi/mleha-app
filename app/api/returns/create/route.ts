@@ -590,8 +590,8 @@ async function createReturnRequest(request: NextRequest) {
     // The return is stored; now the replacement order. A failure falls back to
     // the classic coupon and never undoes the return itself.
     const exchangeOrder = exchangeCart ? await createExchangeOrderForRequest(returnRequest.id) : null;
-    // A difference to pay: the link goes to the customer's WhatsApp (no redirect
-    // from the form); the payment-maintenance cron sends one reminder later.
+    // A difference to pay: the form redirects to the link, and it also goes to the
+    // customer's WhatsApp; the payment-maintenance cron sends one reminder later.
     let paymentLinkSent = false;
     if (exchangeOrder?.ok && exchangeOrder.paymentUrl) {
       const notification = await sendExchangePaymentLink(
