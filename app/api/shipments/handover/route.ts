@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { normalizeScannedTrackingNumber } from '@/lib/shipment-detector';
 import { hasWarehouseFeatureAccess, resolveWarehouseIds } from '@/app/api/shipments/utils';
 
 function isToday(date: Date) {
@@ -28,7 +29,7 @@ export async function POST(request: NextRequest) {
     const isWarehouseUser = roles.includes('warehouse');
 
     const body = await request.json();
-    const trackingNumber = String(body?.trackingNumber || '').trim();
+    const trackingNumber = normalizeScannedTrackingNumber(String(body?.trackingNumber || ''));
     const warehouseId = typeof body?.warehouseId === 'string' ? body.warehouseId : null;
 
     if (!trackingNumber) {

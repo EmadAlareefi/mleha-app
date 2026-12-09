@@ -93,6 +93,54 @@ export const SHIPMENT_COMPANIES: Record<string, ShipmentCompany> = {
 const ORDER_NUMBER_REGEX = /^#?\d{6,9}$/;
 const ORDER_NUMBER_WITH_PREFIX_REGEX = /^#?ORD[-_\s]?\d{3,}$/i;
 export const AMBIGUOUS_NUMERIC_COMPANY_IDS = ['redbox', 'fedex', 'smsa'] as const;
+const NAQEL_PIECE_REGEX = /^(5\d{8})(\d{5})$/;
+const DHL_LICENSE_PLATE_REGEX = /^J?JD\d{18}$/;
+
+/**
+ * Turns a scanned label barcode into the shipment's tracking number. Naqel labels carry the
+ * 9-digit waybill on top and "waybill + 5-digit piece" at the bottom; staff scan either, so the
+ * piece barcode is folded back to the waybill (the number Salla stores and the carrier tracks).
+ */
+export function normalizeScannedTrackingNumber(trackingNumber: string): string {
+  const cleaned = trackingNumber.trim();
+  const naqelPiece = NAQEL_PIECE_REGEX.exec(cleaned);
+  if (naqelPiece) {
+    return naqelPiece[1];
+  }
+  return cleaned;
+}
+
+/**
+ * Maps a Salla shipment's courier name to one of SHIPMENT_COMPANIES. «تريك» is an aggregator
+ * (Naqel, UPS, ...), so for it the tracking number decides.
+ */
+export function companyFromCourierName(
+  courierName: string | null | undefined,
+  trackingNumber: string
+): ShipmentCompany | null {
+  const name = (courierName || '').trim().toLowerCase();
+  if (!name) return null;
+  if (name.includes('dhl')) return SHIPMENT_COMPANIES.dhl;
+  if (name.includes('aramex') || name.includes('أرامكس') || name.includes('ارامكس')) {
+    return SHIPMENT_COMPANIES.aramex;
+  }
+  if (name.includes('smsa') || name.includes('سمسا')) return SHIPMENT_COMPANIES.smsa;
+  if (name.includes('ajex') || name.includes('aj-ex') || name.includes('إيجكس') || name.includes('ايجكس') || name.includes('أيجكس')) {
+    return SHIPMENT_COMPANIES.ajex;
+  }
+  if (name.includes('naqel') || name.includes('ناقل')) return SHIPMENT_COMPANIES.naqel;
+  if (name.includes('redbox') || name.includes('رد بوكس')) return SHIPMENT_COMPANIES.redbox;
+  if (name.includes('fedex') || name.includes('فيديكس')) return SHIPMENT_COMPANIES.fedex;
+  if (name.includes('ups')) return SHIPMENT_COMPANIES.ups;
+  if (name.includes('تريك') || name.includes('trek')) {
+    const cleaned = trackingNumber.trim().toUpperCase();
+    if (/^5\d{8}$/.test(cleaned)) return SHIPMENT_COMPANIES.naqel;
+    if (cleaned.startsWith('1Z')) return SHIPMENT_COMPANIES.ups;
+    const detected = detectShipmentCompany(cleaned);
+    return detected.id === 'messenger' ? null : detected;
+  }
+  return null;
+}
 
 function isLikelyOrderNumber(trackingNumber: string): boolean {
   const cleaned = trackingNumber.trim();
@@ -149,6 +197,18 @@ export function detectShipmentCompany(trackingNumber: string): ShipmentCompany {
     return SHIPMENT_COMPANIES.naqel;
   }
 
+  // Naqel piece barcode (bottom of the label): 9-digit waybill + 5-digit piece number.
+  // Pattern: 51352644900001
+  if (NAQEL_PIECE_REGEX.test(cleaned)) {
+    return SHIPMENT_COMPANIES.naqel;
+  }
+
+  // DHL Express license plate (bottom barcode of the label): JD + 18 digits, sometimes with a
+  // leading "J" data identifier. Pattern: JD014600012968777737
+  if (DHL_LICENSE_PLATE_REGEX.test(cleaned)) {
+    return SHIPMENT_COMPANIES.dhl;
+  }
+
   // RedBox: prefer explicit RedBox prefixes before generic numeric carrier patterns.
   // Pattern examples: REDBOX123456, RDBX123456, RBX123456
   if (cleaned.includes('REDBOX') || /^(RDBX|RBX)[A-Z0-9]+$/.test(cleaned)) {
@@ -169,15 +229,13 @@ export function detectShipmentCompany(trackingNumber: string): ShipmentCompany {
     return SHIPMENT_COMPANIES.fedex;
   }
 
-  // Aramex: 11 digits starting with 5, or 13-14 digits
-  // Pattern: 50589568724
-  if (/^5\d{10}$/.test(cleaned) || /^\d{13,14}$/.test(cleaned)) {
+  // Aramex: 11-digit waybill. Pattern: 37341590381
+  if (/^\d{11}$/.test(cleaned)) {
     return SHIPMENT_COMPANIES.aramex;
   }
 
-  // DHL: 10 digits starting with 5, 1, or 9
-  // Pattern: 5871268233
-  if (/^[159]\d{9}$/.test(cleaned)) {
+  // DHL Express: 10-digit waybill. Pattern: 7155744540
+  if (/^\d{10}$/.test(cleaned)) {
     return SHIPMENT_COMPANIES.dhl;
   }
 

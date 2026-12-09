@@ -3,9 +3,12 @@ import { prisma } from '@/lib/prisma';
 import {
   AMBIGUOUS_NUMERIC_COMPANY_IDS,
   SHIPMENT_COMPANIES,
+  companyFromCourierName,
   detectShipmentCompany,
   isAmbiguousShipmentCompanyTrackingNumber,
   isValidTrackingNumber,
+  normalizeScannedTrackingNumber,
+  type ShipmentCompany,
 } from '@/lib/shipment-detector';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
@@ -26,6 +29,31 @@ interface AutoMarkAssignmentResult {
 
 const DO_NOT_SHIP_ERROR_MESSAGE =
   'هذه الشحنة لا يفترض شحنها لأن عليها مشكلة، وقد تم وضع علامة إيقاف الشحن من فريق خدمة العملاء.';
+
+/**
+ * The carrier of a scanned waybill: the courier Salla made it with when we know the number,
+ * otherwise a guess from the number's shape (scannedValue keeps the raw barcode, e.g. a Naqel
+ * piece barcode, which says more than the folded-back waybill).
+ */
+async function resolveScannedCompany(
+  trackingNumber: string,
+  scannedValue: string
+): Promise<ShipmentCompany> {
+  try {
+    const sallaShipment = await prisma.sallaShipment.findFirst({
+      where: { trackingNumber },
+      orderBy: { createdAt: 'desc' },
+      select: { courierName: true },
+    });
+    const fromCourier = companyFromCourierName(sallaShipment?.courierName, trackingNumber);
+    if (fromCourier) {
+      return fromCourier;
+    }
+  } catch (error) {
+    log.warn('Salla shipment courier lookup failed for warehouse scan', { error });
+  }
+  return detectShipmentCompany(scannedValue);
+}
 
 const DEFAULT_SHIPMENTS_LIMIT = 300;
 const MAX_SHIPMENTS_LIMIT = 1000;
@@ -470,8 +498,8 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const { trackingNumber, type, scannedBy, notes, warehouseId, company: requestedCompany } = body;
-    const normalizedTrackingNumber =
-      typeof trackingNumber === 'string' ? trackingNumber.trim() : '';
+    const scannedValue = typeof trackingNumber === 'string' ? trackingNumber.trim() : '';
+    const normalizedTrackingNumber = normalizeScannedTrackingNumber(scannedValue);
 
     // Validate tracking number
     if (!normalizedTrackingNumber || !isValidTrackingNumber(normalizedTrackingNumber)) {
@@ -577,7 +605,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const detectedCompany = detectShipmentCompany(normalizedTrackingNumber);
+    const detectedCompany = isAmbiguousCompany
+      ? SHIPMENT_COMPANIES.unknown
+      : await resolveScannedCompany(normalizedTrackingNumber, scannedValue);
 
     if (
       normalizedRequestedCompany &&
