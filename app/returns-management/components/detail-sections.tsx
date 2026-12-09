@@ -17,6 +17,7 @@ import { detectShipmentCompany, SHIPMENT_COMPANIES } from '@/lib/shipment-detect
 import type { ReturnStage } from '@/lib/returns/workflow';
 import { cn } from '@/lib/utils';
 import type { RequestActions } from './use-request-actions';
+import { CarrierSimulatorPanel } from './carrier-simulator-panel';
 import {
   AUDIT_STEP_LABELS,
   formatDateTime,
@@ -296,7 +297,10 @@ export function ShipmentSection({ request, actions }: { request: ReturnRequest; 
           ? `${live.carrierLabel}: ${live.label || ''}${live.detail ? ` (${live.detail})` : ''}${live.city ? ` • ${live.city}` : ''}${live.timestamp ? ` • ${formatDateTime(live.timestamp)}` : ''}`
           : 'لا يوجد تحديث من شركة الشحن حتى الآن'}
       </p>
-      {(company.id === 'smsa' || company.id === 'ajex') && <CarrierMovementLog trackingNumber={trackingNumber} />}
+      {(company.id === 'smsa' || company.id === 'ajex') && (
+        <CarrierMovementLog key={request.smsaLiveStatusUpdatedAt || 'none'} trackingNumber={trackingNumber} />
+      )}
+      <CarrierSimulatorPanel requestId={request.id} carrier={company.id} hasTracking={Boolean(trackingNumber)} actions={actions} />
       {request.localShipments?.map((shipment) => <ShipmentTrackingSummary key={shipment.id} shipment={shipment} />)}
       {request.returnLabelNotificationError && (
         <p className="text-xs text-red-600">خطأ الإرسال: {request.returnLabelNotificationError}</p>

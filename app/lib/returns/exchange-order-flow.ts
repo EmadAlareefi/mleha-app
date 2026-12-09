@@ -941,7 +941,7 @@ export interface ReleaseOptions {
   /** Staff chose to ship despite the inspection ("إرسال الطلب الآن"). */
   force?: boolean;
   actor?: string;
-  source?: 'inspection' | 'payment' | 'processing' | 'staff' | 'cron' | 'update';
+  source?: 'inspection' | 'payment' | 'processing' | 'staff' | 'cron' | 'update' | 'simulator';
   /** A live order state the caller already fetched (skips one Salla read). */
   live?: ExchangeOrderState;
 }
