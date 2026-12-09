@@ -258,8 +258,11 @@ test('a paid order is held and marked paid; repeat events change nothing', async
   assert.equal(state.request.exchangePaymentStatus, 'paid');
   assert.equal(state.request.exchangeOrderHoldActive, true);
   assert.equal(calls.status.length, 1);
+  const received = () => calls.notify.filter((call) => call[0] === 'ZOKO_TPL_EXCHANGE_REQUEST_RECEIVED');
+  assert.deepEqual(received(), [['ZOKO_TPL_EXCHANGE_REQUEST_RECEIVED', baseRequest.customerPhone, []]]);
   assert.equal(await applyExchangeOrderState(state.request as any, paid, deps), 'unchanged');
   assert.equal(calls.status.length, 1);
+  assert.equal(received().length, 1);
 });
 
 test('maintenance: one reminder in the second half, then expiry cancels and falls back', async () => {

@@ -451,6 +451,10 @@ export async function applyExchangeOrderState(
       },
     });
     if (claimed.count === 0) return 'unchanged';
+    // Only the claiming caller gets here, so the confirmation goes out once.
+    await deps
+      .notify('ZOKO_TPL_EXCHANGE_REQUEST_RECEIVED', request.customerPhone, [])
+      .catch((error) => log.warn('Exchange paid notification failed', { requestId: request.id, error }));
     // Paid: Salla has just moved it to "طلب جديد". Release it right away if the
     // release trigger is already met; otherwise hold it until it is, or the
     // warehouse would start preparing it.

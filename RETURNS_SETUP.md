@@ -91,6 +91,7 @@ Every step is idempotent and logged in `processingAudit`, and any failure moves 
 
 **Payment.**
 - `order.status.updated` webhooks, plus the 15-minute `auto-progress` cron as a backup, detect payment. A paid order is put on hold.
+- When the customer pays, `ZOKO_TPL_EXCHANGE_REQUEST_RECEIVED` (default `exchange_request_received`, no args) confirms the request once: the replacement ships after the original arrives and passes inspection.
 - One WhatsApp reminder goes out halfway through the payment window (`ZOKO_TPL_EXCHANGE_PAYMENT_PENDING`; args: name, order number, amount, pay link).
 - After the deadline (Salla's `pending_payment_ends_at`, about 21h), the order is cancelled (stock restored), the credit coupon deleted, and the request falls back to the coupon (`ZOKO_TPL_EXCHANGE_ORDER_EXPIRED`; args: name, order number).
 - Both templates are optional. When the env var is unset, the message is skipped and logged.
