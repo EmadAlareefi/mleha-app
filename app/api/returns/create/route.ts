@@ -20,6 +20,7 @@ import {
   createExchangeOrderForRequest,
   EXCHANGE_PAYMENT_METHODS,
   priceExchangeCart,
+  productionExchangeDeps,
   sendExchangePaymentLink,
   type RequestedExchangeLine,
 } from '@/app/lib/returns/exchange-order-flow';
@@ -602,6 +603,16 @@ async function createReturnRequest(request: NextRequest) {
       if (!notification.sent) {
         log.warn('Exchange payment link not sent on WhatsApp', { returnRequestId: returnRequest.id, reason: notification.reason });
       }
+    }
+
+    // A plain return (no exchange pieces): confirm it on WhatsApp. Exchanges get
+    // their own messages (payment link, then exchange_request_received on payment).
+    if (requestType === 'return') {
+      await productionExchangeDeps
+        .notify('ZOKO_TPL_RETURN_REQUEST_RECEIVED', returnRequest.customerPhone, [])
+        .catch((error) =>
+          log.warn('Return request confirmation not sent on WhatsApp', { returnRequestId: returnRequest.id, error })
+        );
     }
 
     log.info('Return request created successfully', {

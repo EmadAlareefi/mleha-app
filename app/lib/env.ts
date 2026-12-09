@@ -18,6 +18,9 @@ export const env = {
   // Args: 1 name, 2 order number, 3 amount due, 4 payment link.
   ZOKO_TPL_EXCHANGE_PAYMENT_PENDING:
     process.env.ZOKO_TPL_EXCHANGE_PAYMENT_PENDING || "zoko_tpl_exchange_payment_pending",
+  // Sent when a customer submits a plain return (no exchange pieces). No args.
+  ZOKO_TPL_RETURN_REQUEST_RECEIVED:
+    process.env.ZOKO_TPL_RETURN_REQUEST_RECEIVED || "return_request_received",
   // Sent once the customer pays the difference on the replacement order. No args.
   ZOKO_TPL_EXCHANGE_REQUEST_RECEIVED:
     process.env.ZOKO_TPL_EXCHANGE_REQUEST_RECEIVED || "exchange_request_received",
