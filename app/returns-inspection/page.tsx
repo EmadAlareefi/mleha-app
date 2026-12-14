@@ -28,6 +28,7 @@ import {
 } from '@/app/lib/returns/inspection';
 import { resolveReturnItemImage } from '@/app/lib/returns/item-images';
 import { cn } from '@/lib/utils';
+import { useToast } from '@/components/ui/use-toast';
 
 type BarcodeDetection = { rawValue?: string };
 type BarcodeDetectorInstance = {
@@ -238,6 +239,8 @@ export default function ReturnInspectionPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
+  const { toast } = useToast();
   const [returnRequest, setReturnRequest] = useState<ReturnRequestDetails | null>(null);
   const [items, setItems] = useState<InspectableItem[]>([]);
   const [sallaOrder, setSallaOrder] = useState<SallaOrderPreview | null>(null);
@@ -364,6 +367,7 @@ export default function ReturnInspectionPage() {
 
     setError(null);
     setSuccessMessage(null);
+    setSaveStatus(null);
     setLoading(true);
 
     try {
@@ -397,6 +401,7 @@ export default function ReturnInspectionPage() {
   };
 
   const updateItemStatus = (itemId: string, status: ReturnItemCondition | null) => {
+    setSaveStatus(null);
     setItems((prev) =>
       prev.map((item) =>
         item.id === itemId
@@ -411,6 +416,7 @@ export default function ReturnInspectionPage() {
   };
 
   const updateItemNotes = (itemId: string, notes: string) => {
+    setSaveStatus(null);
     setItems((prev) =>
       prev.map((item) =>
         item.id === itemId
@@ -424,6 +430,7 @@ export default function ReturnInspectionPage() {
   };
 
   const updateItemDamageImage = (itemId: string, damageImageData: string | null) => {
+    setSaveStatus(null);
     setItems((prev) =>
       prev.map((item) =>
         item.id === itemId
@@ -457,6 +464,7 @@ export default function ReturnInspectionPage() {
   };
 
   const markAll = (status: ReturnItemCondition) => {
+    setSaveStatus(null);
     setItems((prev) =>
       prev.map((item) => ({
         ...item,
@@ -467,6 +475,7 @@ export default function ReturnInspectionPage() {
   };
 
   const clearAll = () => {
+    setSaveStatus(null);
     setItems((prev) =>
       prev.map((item) => ({
         ...item,
@@ -477,9 +486,14 @@ export default function ReturnInspectionPage() {
     );
   };
 
+  const reportSaveError = (message: string) => {
+    setSaveStatus({ kind: 'error', message });
+    toast({ title: 'لم يتم الحفظ', description: message, variant: 'destructive' });
+  };
+
   const handleSave = async () => {
     if (!returnRequest) {
-      setError('يرجى البحث عن شحنة إرجاع أولاً');
+      reportSaveError('يرجى البحث عن شحنة إرجاع أولاً');
       return;
     }
 
@@ -487,12 +501,15 @@ export default function ReturnInspectionPage() {
       (item) => item.conditionStatus === 'damaged' && !item.damageImageData
     );
     if (damagedItemWithoutImage) {
-      setError(`يرجى رفع صورة للمنتج التالف: ${damagedItemWithoutImage.productName}`);
+      reportSaveError(`يرجى رفع صورة للمنتج التالف: ${damagedItemWithoutImage.productName}`);
+      document
+        .getElementById(`inspect-item-${damagedItemWithoutImage.id}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
 
     setSaving(true);
-    setError(null);
+    setSaveStatus(null);
     setSuccessMessage(null);
 
     try {
@@ -527,13 +544,13 @@ export default function ReturnInspectionPage() {
           prev
         )
       );
-      setSuccessMessage(
-        data.readyForProcessing
-          ? 'تم حفظ نتائج الفحص. الطلب جاهز للمعالجة في صفحة إدارة الإرجاع.'
-          : 'تم حفظ نتائج الفحص. ما زالت هناك قطع لم تُفحص في هذا الطلب.'
-      );
+      const message = data.readyForProcessing
+        ? 'تم حفظ نتائج الفحص. الطلب جاهز للمعالجة في صفحة إدارة الإرجاع.'
+        : 'تم حفظ نتائج الفحص. ما زالت هناك قطع لم تُفحص في هذا الطلب.';
+      setSaveStatus({ kind: 'success', message });
+      toast({ title: 'تم الحفظ', description: message });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'حدث خطأ أثناء الحفظ');
+      reportSaveError(err instanceof Error ? err.message : 'حدث خطأ أثناء الحفظ');
     } finally {
       setSaving(false);
     }
@@ -716,7 +733,7 @@ export default function ReturnInspectionPage() {
               </CardHeader>
               <CardContent className="space-y-4">
                 {items.map((item) => (
-                  <div key={item.id} className="rounded-lg border bg-card p-4 text-card-foreground space-y-3">
+                  <div key={item.id} id={`inspect-item-${item.id}`} className="scroll-mt-4 rounded-lg border bg-card p-4 text-card-foreground space-y-3">
                     <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                       <div className="flex gap-4">
                         <div className="relative w-full max-w-[360px] aspect-[9/16] overflow-hidden rounded-xl border border-gray-200 bg-gray-50">
@@ -881,6 +898,16 @@ export default function ReturnInspectionPage() {
                 )}
               </CardContent>
             </Card>
+
+            {saveStatus && (
+              <Alert
+                variant={saveStatus.kind === 'error' ? 'destructive' : 'default'}
+                className={saveStatus.kind === 'success' ? 'border-green-200 bg-green-50 text-green-900' : undefined}
+                role="status"
+              >
+                <AlertDescription>{saveStatus.message}</AlertDescription>
+              </Alert>
+            )}
 
             <div className="flex justify-end gap-3">
               <Button
