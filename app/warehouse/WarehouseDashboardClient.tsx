@@ -471,7 +471,8 @@ export default function WarehouseDashboardClient({
     });
 
     if (!response.ok) {
-      throw new Error('فشل في حذف الشحنة');
+      const error = await response.json().catch(() => null);
+      throw new Error(error?.error || 'فشل في حذف الشحنة');
     }
 
     await fetchData();
