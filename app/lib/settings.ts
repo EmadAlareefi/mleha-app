@@ -16,7 +16,10 @@ export type SettingKey =
   | 'availability_auto_notify_enabled'
   | 'returns_exchange_orders_enabled'
   | 'returns_exchange_release_trigger'
-  | 'returns_exchange_hold_max_hours';
+  | 'returns_exchange_hold_max_hours'
+  | 'complaints_alert_threshold'
+  | 'complaints_alert_phone'
+  | 'complaints_alert_template';
 
 interface SettingDefinition {
   key: SettingKey;
@@ -68,6 +71,21 @@ const SETTING_DEFINITIONS: SettingDefinition[] = [
     defaultValue: '0',
     description:
       'Hours a paid replacement may stay in "تحت المراجعة حجز قطع" while the carrier has not picked up the return; then it is cancelled and staff refund the difference. 0 = never',
+  },
+  {
+    key: 'complaints_alert_threshold',
+    defaultValue: '5',
+    description: 'Complaints about one product within 30 days that trigger the WhatsApp alert',
+  },
+  {
+    key: 'complaints_alert_phone',
+    defaultValue: '',
+    description: 'WhatsApp number that receives the product complaint alert (empty = no alert)',
+  },
+  {
+    key: 'complaints_alert_template',
+    defaultValue: '',
+    description: 'Zoko template id for the product complaint alert; variables: product name, SKU, count, days',
   },
 ];
 

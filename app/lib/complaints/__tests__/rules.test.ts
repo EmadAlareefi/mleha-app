@@ -1,0 +1,169 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { complaintsApiKeyAuth } from '../auth';
+import {
+  ComplaintError,
+  ageInDays,
+  cleanOrderNumber,
+  countText,
+  customerKeyOf,
+  guessAttachmentType,
+  levelOf,
+  parseComplaintInput,
+  percentChange,
+  productKeyOf,
+  productStats,
+  riyadhDay,
+  shouldSendAlert,
+  type ComplaintRecord,
+} from '../rules';
+
+const req = (authorization?: string) => new Request('https://example.test/api/complaints', authorization ? { headers: { authorization } } : {});
+
+test('complaints API key: none without bearer, invalid when wrong or unset, valid on exact match', () => {
+  const previous = process.env.COMPLAINTS_API_KEY;
+  try {
+    delete process.env.COMPLAINTS_API_KEY;
+    assert.equal(complaintsApiKeyAuth(req()), 'none');
+    assert.equal(complaintsApiKeyAuth(req('Basic abc')), 'none');
+    assert.equal(complaintsApiKeyAuth(req('Bearer anything')), 'invalid');
+    process.env.COMPLAINTS_API_KEY = 'test-complaints-key';
+    for (const v of ['Bearer ', 'Bearer wrong', 'Bearer test-complaints-key-x', 'Bearer test-complaints-ke']) assert.equal(complaintsApiKeyAuth(req(v)), 'invalid');
+    assert.equal(complaintsApiKeyAuth(req('Bearer test-complaints-key')), 'valid');
+    assert.equal(complaintsApiKeyAuth(req('bearer test-complaints-key')), 'valid');
+  } finally {
+    if (previous === undefined) delete process.env.COMPLAINTS_API_KEY;
+    else process.env.COMPLAINTS_API_KEY = previous;
+  }
+});
+
+test('input: minimal valid body, defaults and cleaning', () => {
+  const input = parseComplaintInput({ orderNumber: '#٢٠٤٣ ٣٨١', category: 'size', description: '  ضيق  ', sku: '7771-07' });
+  assert.equal(input.orderNumber, '2043381');
+  assert.equal(input.category, 'size');
+  assert.equal(input.severity, 'normal');
+  assert.equal(input.description, 'ضيق');
+  assert.equal(input.sku, '7771-07');
+  assert.deepEqual(input.attachments, []);
+  assert.equal(input.complaintDate, null);
+});
+
+test('input: Arabic category and severity labels are accepted', () => {
+  const input = parseComplaintInput({ customerPhone: '٠٥٥٥١٢٣٤٥٦', category: 'عيب في المنتج', severity: 'عاجلة', description: 'x' });
+  assert.equal(input.category, 'defect');
+  assert.equal(input.severity, 'urgent');
+  assert.equal(input.customerPhone, '0555123456');
+});
+
+test('input: rejects missing fields, unknown fields and bad values', () => {
+  const ok = { orderNumber: '1', category: 'size', description: 'x' };
+  assert.throws(() => parseComplaintInput(null), ComplaintError);
+  assert.throws(() => parseComplaintInput({ ...ok, description: ' ' }), /description/);
+  assert.throws(() => parseComplaintInput({ category: 'size', description: 'x' }), /رقم الطلب أو جوال/);
+  assert.throws(() => parseComplaintInput({ ...ok, category: 'nope' }), /فئة غير معروفة/);
+  assert.throws(() => parseComplaintInput({ ...ok, severity: 'high' }), /urgent/);
+  assert.throws(() => parseComplaintInput({ ...ok, foo: 1 }), /حقول غير معروفة: foo/);
+  assert.throws(() => parseComplaintInput({ ...ok, attachments: ['http://x.test/a.jpg'] }), /https/);
+  assert.throws(() => parseComplaintInput({ ...ok, complaintDate: 'yesterday' }), /تاريخ/);
+  assert.throws(() => parseComplaintInput({ ...ok, complaintDate: new Date(Date.now() + 86_400_000).toISOString() }), /المستقبل/);
+});
+
+test('attachments: strings get a type from the extension; explicit type wins', () => {
+  const input = parseComplaintInput({
+    orderNumber: '1',
+    category: 'defect',
+    description: 'x',
+    attachments: ['https://cdn.test/a.JPG?x=1', 'https://cdn.test/v.ogg', { url: 'https://cdn.test/media/123', type: 'video' }, 'https://cdn.test/doc'],
+  });
+  assert.deepEqual(input.attachments.map((a) => a.type), ['image', 'audio', 'video', 'file']);
+  assert.equal(guessAttachmentType('https://x.test/clip.mp4'), 'video');
+});
+
+test('order number cleaning', () => {
+  assert.equal(cleanOrderNumber(null), null);
+  assert.equal(cleanOrderNumber(' # '), null);
+  assert.equal(cleanOrderNumber('۲۰۴'), '204');
+});
+
+test('dates: Riyadh day boundaries', () => {
+  // 21:30 UTC is 00:30 the next day in Riyadh.
+  assert.equal(riyadhDay('2026-12-14T21:30:00Z'), '2026-12-15');
+  const now = new Date('2026-12-15T09:00:00Z');
+  assert.equal(ageInDays('2026-12-14T21:30:00Z', now), 0);
+  assert.equal(ageInDays('2026-12-14T20:30:00Z', now), 1);
+  assert.equal(ageInDays('2026-11-15T09:00:00Z', now), 30);
+});
+
+const rec = (over: Partial<ComplaintRecord>): ComplaintRecord => ({
+  id: Math.random().toString(36).slice(2),
+  externalId: null,
+  orderNumber: null,
+  customerName: null,
+  customerPhone: null,
+  customerCity: null,
+  sku: null,
+  sallaProductId: null,
+  productName: null,
+  productImageUrl: null,
+  size: null,
+  category: 'size',
+  severity: 'normal',
+  request: null,
+  description: 'x',
+  shipmentRef: null,
+  attachments: [],
+  reportedBy: null,
+  createdBy: 'maleha',
+  source: 'api',
+  status: 'new',
+  reviewedBy: null,
+  reviewedAt: null,
+  reviewNote: null,
+  complaintDate: '2026-12-15T09:00:00Z',
+  createdAt: '2026-12-15T09:00:00Z',
+  ...over,
+});
+
+test('grouping keys: product id beats SKU; phone digits beat order number', () => {
+  assert.equal(productKeyOf({ sallaProductId: '42', sku: 'A' }), 'p:42');
+  assert.equal(productKeyOf({ sallaProductId: null, sku: 'a-1' }), 's:A-1');
+  assert.equal(productKeyOf({ sallaProductId: null, sku: null }), null);
+  assert.equal(
+    customerKeyOf({ id: '1', customerPhone: '+966555123456', orderNumber: '9' }),
+    customerKeyOf({ id: '2', customerPhone: '0555123456', orderNumber: '8' })
+  );
+  assert.equal(customerKeyOf({ id: '1', customerPhone: null, orderNumber: '9' }), 'o:9');
+  assert.equal(customerKeyOf({ id: '1', customerPhone: null, orderNumber: null }), 'c:1');
+});
+
+test('product stats count only the last 30 days and sort by count', () => {
+  const now = new Date('2026-12-15T09:00:00Z');
+  const list = [
+    rec({ sallaProductId: '1', sku: 'A', productName: 'فستان', complaintDate: '2026-12-14T09:00:00Z' }),
+    rec({ sallaProductId: '1', sku: 'A-L', complaintDate: '2026-12-01T09:00:00Z' }),
+    rec({ sallaProductId: '1', sku: 'A', complaintDate: '2026-11-01T09:00:00Z' }), // older than 30 days
+    rec({ sku: 'B', complaintDate: '2026-12-10T09:00:00Z' }),
+    rec({ complaintDate: '2026-12-10T09:00:00Z' }), // no product
+  ];
+  const stats = productStats(list, now);
+  assert.deepEqual(stats.map((s) => [s.key, s.n]), [['p:1', 2], ['s:B', 1]]);
+  assert.equal(stats[0].name, 'فستان');
+});
+
+test('levels, counts and percent change', () => {
+  assert.equal(levelOf(5, 5), 'over');
+  assert.equal(levelOf(3, 5), 'near');
+  assert.equal(levelOf(2, 5), 'ok');
+  assert.deepEqual([0, 1, 2, 3, 11].map(countText), ['لا شكاوى', 'شكوى واحدة', 'شكويان', '3 شكاوى', '11 شكوى']);
+  assert.equal(percentChange(5, 0), null);
+  assert.equal(percentChange(6, 4), 50);
+});
+
+test('alert fires once per 30 days after reaching the limit', () => {
+  const now = new Date('2026-12-15T09:00:00Z');
+  assert.equal(shouldSendAlert({ count: 4, threshold: 5, lastSentAt: null, now }), false);
+  assert.equal(shouldSendAlert({ count: 5, threshold: 5, lastSentAt: null, now }), true);
+  assert.equal(shouldSendAlert({ count: 6, threshold: 5, lastSentAt: new Date('2026-12-01T09:00:00Z'), now }), false);
+  assert.equal(shouldSendAlert({ count: 6, threshold: 5, lastSentAt: new Date('2026-11-14T09:00:00Z'), now }), true);
+  assert.equal(shouldSendAlert({ count: 9, threshold: 0, lastSentAt: null, now }), false);
+});

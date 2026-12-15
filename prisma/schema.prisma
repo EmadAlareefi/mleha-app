@@ -2700,3 +2700,70 @@ model StaffBalanceTransaction {
   @@unique([referenceType, referenceId])
   @@index([userId, createdAt])
 }
+
+// Customer complaints (/complaints). Created by the Maleha integration
+// (Bearer COMPLAINTS_API_KEY) or by staff by hand; reviewed by a manager.
+// Customer and product fields are snapshots taken at create time from the
+// synced Salla order and the Salla product found by SKU.
+model Complaint {
+  id              String    @id @default(cuid())
+  // Caller-supplied id from the API integration; blocks duplicate inserts.
+  externalId      String?   @unique
+  merchantId      String
+  orderNumber     String?
+  sallaOrderId    String?
+  customerName    String?
+  customerPhone   String?
+  customerCity    String?
+  sku             String?
+  sallaProductId  String?
+  productName     String?
+  productImageUrl String?
+  size            String?
+  // defect | size | photo | ship | missing | refund | staff | other
+  category        String
+  // urgent | normal | low
+  severity        String    @default("normal")
+  // What the customer asks for (استبدال، استرجاع، ...)
+  request         String?
+  description     String    @db.Text
+  shipmentRef     String?
+  // [{ type: 'image' | 'audio' | 'video' | 'file', url }]
+  attachments     Json?
+  // The employee who heard the complaint.
+  reportedBy      String?
+  // 'maleha' for the API, else the staff member's name.
+  createdBy       String
+  // api | manual
+  source          String    @default("manual")
+  // new | reviewed
+  status          String    @default("new")
+  reviewedBy      String?
+  reviewedAt      DateTime?
+  reviewNote      String?   @db.Text
+  complaintDate   DateTime  @default(now())
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([status])
+  @@index([complaintDate])
+  @@index([sku, complaintDate])
+  @@index([sallaProductId, complaintDate])
+  @@index([customerPhone])
+}
+
+// One row per WhatsApp alert attempt when a product reaches the complaint
+// limit; a 'sent' row in the last 30 days stops a repeat alert.
+model ComplaintProductAlert {
+  id         String   @id @default(cuid())
+  // Salla product id when known, else the SKU.
+  productKey String
+  sku        String?
+  count      Int
+  // sent | failed
+  status     String
+  error      String?
+  sentAt     DateTime @default(now())
+
+  @@index([productKey, sentAt])
+}

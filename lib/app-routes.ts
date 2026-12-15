@@ -14,6 +14,7 @@ export const APP_PAGE_SEGMENTS: ReadonlySet<string> = new Set([
   'barcode-labels',
   'cancel-shipment',
   'cod-tracker',
+  'complaints',
   'delivery-agent-tasks',
   'delivery-agent-wallets',
   'developer',

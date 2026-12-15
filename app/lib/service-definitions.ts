@@ -260,6 +260,16 @@ const serviceDefinitionsData = [
     grantsRoles: ['store_manager'],
   },
   {
+    key: 'complaints',
+    title: 'الشكاوى',
+    description: 'شكاوى العميلات ومراجعتها والمنتجات الأكثر شكاوى',
+    icon: '📣',
+    href: '/complaints',
+    color: 'from-amber-600 to-orange-700',
+    defaultRoles: ['admin'],
+    grantsRoles: [],
+  },
+  {
     key: 'returns-inspection',
     title: 'فحص المرتجعات',
     description: 'قراءة شحنات الإرجاع وتحديد حالة المنتجات',

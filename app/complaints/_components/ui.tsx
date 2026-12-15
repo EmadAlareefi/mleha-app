@@ -1,0 +1,127 @@
+'use client';
+
+import type { ReactNode } from 'react';
+import { FileText, Package } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { categoryOf, type ComplaintAttachment, type Level } from '@/app/lib/complaints/rules';
+import { severityLabel } from '../shared';
+
+/** Numbers stay left-to-right inside Arabic text. */
+export function Num({ children, className }: { children: ReactNode; className?: string }) {
+  return <span className={cn('inline-block tabular-nums [direction:ltr] [unicode-bidi:isolate]', className)}>{children}</span>;
+}
+
+export const card = 'rounded-[14px] bg-white shadow-[0_1px_2px_rgba(60,40,10,.06),0_4px_14px_rgba(60,40,10,.05)]';
+export const proCard = 'rounded-3xl border border-white/90 bg-white p-6 shadow-[0_1px_1px_rgba(80,55,20,.04),0_10px_34px_rgba(80,55,20,.08)] max-md:p-[18px]';
+export const btn = 'inline-flex min-h-11 items-center gap-2 whitespace-nowrap rounded-[10px] px-[18px] font-bold transition disabled:opacity-55';
+export const btnPrimary = cn(btn, 'bg-[#8A6D47] text-white hover:bg-[#6F5636]');
+export const btnOk = cn(btn, 'bg-[#2F7D4F] text-white hover:bg-[#276942]');
+export const btnGhost = cn(btn, 'border border-[#E7DCCB] bg-white hover:border-[#8A6D47]');
+export const inputCls = 'min-h-[46px] w-full rounded-[10px] border border-[#E7DCCB] bg-white px-3 py-2 focus:outline-2 focus:outline-offset-1 focus:outline-[#8A6D47]';
+export const muted = 'text-[#7A6B5C]';
+
+const badgeBase = 'inline-flex w-max items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[13px] font-bold';
+
+export function SeverityBadge({ severity }: { severity: string }) {
+  const tone =
+    severity === 'urgent' ? 'bg-[#FBE3E1] text-[#B3261E]' : severity === 'low' ? 'bg-[#EFE9DF] text-[#7A6B5C]' : 'bg-[#F0E6D6] text-[#6F5636]';
+  return <span className={cn(badgeBase, tone)}>{severityLabel(severity)}</span>;
+}
+
+export function StatusBadge({ isNew, count, short }: { isNew: boolean; count?: number; short?: boolean }) {
+  return isNew ? (
+    <span className={cn(badgeBase, 'bg-[#FCEBCB] text-[#9A5B00]')}>
+      جديدة{count ? <> · <Num>{count}</Num></> : null}
+    </span>
+  ) : (
+    <span className={cn(badgeBase, 'bg-[#E3F3E9] text-[#2F7D4F]')}>{short ? 'راجعتها' : 'تمت المراجعة'}</span>
+  );
+}
+
+export function Dot({ color, className }: { color: string; className?: string }) {
+  return <i className={cn('inline-block size-2.5 flex-none rounded-full', className)} style={{ background: color }} />;
+}
+
+export function CategoryPill({ category }: { category: string }) {
+  const c = categoryOf(category);
+  return (
+    <span className="inline-flex w-max max-w-full items-center gap-1.5 rounded-full bg-[#F0E6D6] px-2.5 py-1 text-[13.5px] font-semibold">
+      <Dot color={c.color} />
+      {c.name}
+    </span>
+  );
+}
+
+const LEVEL_TAG: Record<Level, string> = {
+  ok: 'bg-[#EEF6F0] text-[#2F7D4F]',
+  near: 'bg-[#FCEBCB] text-[#9A5B00]',
+  over: 'bg-[#FBE3E1] text-[#B3261E]',
+};
+export function LevelTag({ level, children }: { level: Level; children: ReactNode }) {
+  return <span className={cn('whitespace-nowrap rounded-full px-2.5 py-[3px] text-[12.5px] font-bold', LEVEL_TAG[level])}>{children}</span>;
+}
+
+const LEVEL_FILL: Record<Level, string> = {
+  ok: 'bg-gradient-to-l from-[#2F7D4F] to-[#5DB07D]',
+  near: 'bg-gradient-to-l from-[#D98A00] to-[#F2B544]',
+  over: 'bg-gradient-to-l from-[#B3261E] to-[#EF7D72]',
+};
+/** Progress track toward the alert limit; `markAt` is the limit position in %. */
+export function LevelTrack({ level, pct, markAt }: { level: Level; pct: number; markAt?: number }) {
+  return (
+    <div className="relative h-3 overflow-hidden rounded-full bg-[#F3ECE0] shadow-[inset_0_1px_2px_rgba(80,55,20,.08)]">
+      <i
+        className={cn('absolute inset-y-0 start-0 rounded-full transition-[width] duration-700', LEVEL_FILL[level])}
+        style={{ width: `${Math.max(4, Math.min(100, pct))}%` }}
+      />
+      {markAt !== undefined && markAt < 100 && <u className="absolute inset-y-0 w-0.5 bg-white/85" style={{ insetInlineStart: `${markAt}%` }} />}
+    </div>
+  );
+}
+
+export function Thumb({ url, className }: { url: string | null; className?: string }) {
+  return url ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={url} alt="" loading="lazy" className={cn('h-[52px] w-10 flex-none rounded-lg object-cover ring-1 ring-black/5', className)} />
+  ) : (
+    <span className={cn('grid h-[52px] w-10 flex-none place-items-center rounded-lg bg-[#F0E6D6] text-[#B7A58E]', className)}>
+      <Package className="size-4" />
+    </span>
+  );
+}
+
+export function Attachments({ items }: { items: ComplaintAttachment[] }) {
+  if (!items.length) return null;
+  return (
+    <div className="my-2.5 flex flex-wrap gap-2">
+      {items.map((a, i) => {
+        if (a.type === 'image') {
+          return (
+            <a key={i} href={a.url} target="_blank" rel="noreferrer" className="block size-[72px] overflow-hidden rounded-xl bg-[#F0E6D6]" title="صورة">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={a.url} alt="مرفق" loading="lazy" className="size-full object-cover" />
+            </a>
+          );
+        }
+        if (a.type === 'audio') return <audio key={i} controls preload="none" src={a.url} className="h-11 w-full max-w-[280px]" />;
+        if (a.type === 'video') return <video key={i} controls preload="metadata" src={a.url} className="max-h-56 w-full rounded-xl bg-black" />;
+        return (
+          <a key={i} href={a.url} target="_blank" rel="noreferrer" className="flex min-h-11 items-center gap-2 rounded-xl bg-[#F0E6D6] px-3.5 text-[12.5px] font-bold text-[#6F5636]">
+            <FileText className="size-4" />
+            ملف
+          </a>
+        );
+      })}
+    </div>
+  );
+}
+
+export function EmptyBox({ title, hint }: { title: string; hint?: string }) {
+  return (
+    <div className={cn('px-4 py-12 text-center', muted)}>
+      <b className="mb-1 block text-[17px] text-[#2B2118]">{title}</b>
+      {hint}
+    </div>
+  );
+}
+

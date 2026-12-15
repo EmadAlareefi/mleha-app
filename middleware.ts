@@ -96,6 +96,13 @@ const isExpenseApiKeyRequest = (req: { method: string; nextUrl: { pathname: stri
   return req.method === 'PATCH' && !!id && !EXPENSE_SUBROUTES.has(id);
 };
 
+// Complaints integration (Maleha): GET/POST on exactly /api/complaints with a
+// bearer key skip the session check; the route verifies COMPLAINTS_API_KEY.
+const isComplaintsApiKeyRequest = (req: { method: string; nextUrl: { pathname: string }; headers: Headers }) =>
+  /^bearer(\s|$)/i.test(req.headers.get('authorization') || '') &&
+  req.nextUrl.pathname.replace(/\/$/, '') === '/api/complaints' &&
+  (req.method === 'GET' || req.method === 'POST');
+
 const isPublicPath = (pathname: string) =>
   PUBLIC_PATHS.some(
     (path) => pathname === path || pathname.startsWith(`${path}/`)
@@ -310,6 +317,7 @@ const SERVICE_PATHS = new Map<ServiceKey, RegExp[]>([
     ],
   ],
   ['expenses', [/^\/expenses(\/.*)?$/]],
+  ['complaints', [/^\/complaints(\/.*)?$/, /^\/api\/complaints(\/.*)?$/]],
   [
     'fabric-management',
     [
@@ -350,7 +358,7 @@ export default withAuth(
     const path = req.nextUrl.pathname;
 
     // Skip auth logic for explicitly public paths
-    if (isPublicPath(path) || isExpenseApiKeyRequest(req)) {
+    if (isPublicPath(path) || isExpenseApiKeyRequest(req) || isComplaintsApiKeyRequest(req)) {
       return NextResponse.next();
     }
 
@@ -414,7 +422,7 @@ export default withAuth(
   {
     callbacks: {
       authorized: ({ req, token }) => {
-        if (isPublicPath(req.nextUrl.pathname) || isExpenseApiKeyRequest(req)) {
+        if (isPublicPath(req.nextUrl.pathname) || isExpenseApiKeyRequest(req) || isComplaintsApiKeyRequest(req)) {
           return true;
         }
         return !!token;

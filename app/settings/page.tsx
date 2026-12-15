@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useSession } from 'next-auth/react';
 import AdCredentialsSettings from './AdCredentialsSettings';
 import TestCouponsSettings from './TestCouponsSettings';
+import ComplaintsAlertSettings from './ComplaintsAlertSettings';
 import Link from 'next/link';
 import { AppPageShell } from '@/components/dashboard/app-page-shell';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -357,6 +358,7 @@ export default function SettingsPage() {
         </div>
       </form>}
       {isAdmin && <div className="mt-6"><TestCouponsSettings /></div>}
+      {isAdmin && <div className="mt-6"><ComplaintsAlertSettings /></div>}
       <AdCredentialsSettings />
     </AppPageShell>
   );

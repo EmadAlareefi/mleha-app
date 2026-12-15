@@ -42,6 +42,7 @@ const NEW_SERVICES: Partial<Record<ServiceKey, string>> = {
   'staff-orders': '2026-12-02T00:00:00Z',
   'staff-orders-manage': '2026-12-02T00:00:00Z',
   'international-orders': '2026-12-02T00:00:00Z',
+  complaints: '2026-12-15T00:00:00Z',
 };
 const NEW_SERVICE_DAYS = 21;
 const NEWS_WINDOW_DAYS = 30;
@@ -149,6 +150,12 @@ const WORK: WorkSpec[] = [
           ],
         },
       }),
+  },
+  {
+    key: 'complaints',
+    label: 'شكاوى بانتظار المراجعة',
+    tone: 'warning',
+    count: () => prisma.complaint.count({ where: { status: 'new' } }),
   },
   {
     key: 'staff-orders-manage',
