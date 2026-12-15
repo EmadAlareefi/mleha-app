@@ -3,15 +3,11 @@
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { formatMoney, STORE_URL } from './shared';
 
-export const STORE_URL = 'https://mleha.com/ar';
+export { formatMoney, STORE_URL };
+
 const SUPPORT_WHATSAPP = '966531349631';
-
-export function formatMoney(value: number | string | { toString(): string } | null | undefined, currency?: string | null) {
-  const amount = Number(value);
-  const code = currency?.trim().toUpperCase() || 'SAR';
-  return `${(Number.isFinite(amount) ? amount : 0).toFixed(2)} ${code === 'SAR' ? 'ر.س' : code}`;
-}
 
 export function whatsappLink(orderNumber?: string, message?: string) {
   const text =

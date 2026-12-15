@@ -8,7 +8,8 @@ import { deriveStage, type ReturnStage } from '@/lib/returns/workflow';
 import { getSallaOrder } from '@/app/lib/salla-api';
 import { itemImage, type OrderItem } from '@/components/returns/flow/model';
 import { StatusCancel } from '@/components/returns/flow/StatusCancel';
-import { AutoRefresh, CopyCode, formatMoney, HelpButton, ProdRow, STORE_URL, Timeline } from '@/components/returns/flow/ui';
+import { AutoRefresh, CopyCode, HelpButton, ProdRow, Timeline } from '@/components/returns/flow/ui';
+import { formatMoney, STORE_URL } from '@/components/returns/flow/shared';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'مليحة · متابعة طلبك', robots: { index: false } };
