@@ -19,7 +19,8 @@ export type SettingKey =
   | 'returns_exchange_hold_max_hours'
   | 'complaints_alert_threshold'
   | 'complaints_alert_phone'
-  | 'complaints_alert_template';
+  | 'complaints_alert_template'
+  | 'complaints_ship_expected_days';
 
 interface SettingDefinition {
   key: SettingKey;
@@ -86,6 +87,11 @@ const SETTING_DEFINITIONS: SettingDefinition[] = [
     key: 'complaints_alert_template',
     defaultValue: '',
     description: 'Zoko template id for the product complaint alert; variables: product name, SKU, count, days',
+  },
+  {
+    key: 'complaints_ship_expected_days',
+    defaultValue: '',
+    description: 'Expected delivery days from Jeddah per city group (JSON); empty = built-in defaults',
   },
 ];
 

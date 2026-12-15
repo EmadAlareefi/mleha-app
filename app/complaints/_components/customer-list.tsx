@@ -4,19 +4,26 @@ import { Check, ChevronLeft, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { COMPLAINT_CATEGORIES, categoryOf, topOf } from '@/app/lib/complaints/rules';
 import { displayPhone, fmtGregorian, fmtHijri, type CustomerGroup } from '../shared';
-import { CategoryPill, EmptyBox, inputCls, muted, Num, StatusBadge, card } from './ui';
+import { CategoryPill, Chip, EmptyBox, GroupStatusBadge, inputCls, muted, Num, card } from './ui';
 
-export type StatusFilter = 'all' | 'new' | 'urgent' | 'done';
+const chipsRow = '-mx-3 mb-3 flex gap-2 overflow-x-auto px-3 pb-1.5 pt-0.5 [scrollbar-width:none] md:mx-0 md:flex-wrap md:overflow-visible md:p-0';
+
+export type StatusFilter = 'all' | 'new' | 'urgent' | 'proc' | 'solved';
 
 const STATUS_CHIPS: [StatusFilter, string][] = [
   ['all', 'الكل'],
   ['new', 'جديدة'],
   ['urgent', 'عاجلة'],
-  ['done', 'تمت مراجعتها'],
+  ['proc', 'قيد المعالجة'],
+  ['solved', 'تم حلها'],
 ];
 
 export const statusMatch = (g: CustomerGroup, s: StatusFilter) =>
-  s === 'all' || (s === 'new' && g.newCount > 0) || (s === 'done' && g.newCount === 0) || (s === 'urgent' && g.hot);
+  s === 'all' ||
+  (s === 'new' && g.newCount > 0) ||
+  (s === 'urgent' && g.hot) ||
+  (s === 'proc' && g.openCount > 0) ||
+  (s === 'solved' && g.newCount === 0 && g.openCount === 0);
 
 const iconBtn = 'grid size-10 place-items-center rounded-[10px] border border-[#E7DCCB] bg-white text-[#7A6B5C] hover:border-[#8A6D47] hover:text-[#2B2118]';
 
@@ -29,6 +36,10 @@ type Props = {
   onCategory: (c: string) => void;
   status: StatusFilter;
   onStatus: (s: StatusFilter) => void;
+  /** Most used tags across all complaints. */
+  tags: [string, number][];
+  tag: string;
+  onTag: (t: string) => void;
   selected: Set<string>;
   onSelect: (keys: string[], on: boolean) => void;
   onOpen: (key: string) => void;
@@ -41,7 +52,8 @@ export function CustomerList(props: Props) {
     all: allGroups.length,
     new: allGroups.filter((g) => g.newCount > 0).length,
     urgent: allGroups.filter((g) => g.hot).length,
-    done: allGroups.filter((g) => g.newCount === 0).length,
+    proc: allGroups.filter((g) => g.openCount > 0).length,
+    solved: allGroups.filter((g) => g.newCount === 0 && g.openCount === 0).length,
   };
   const allOn = rows.length > 0 && rows.every((r) => selected.has(r.key));
   const grid = 'grid grid-cols-[34px_128px_minmax(170px,1fr)_84px_170px_128px_112px] items-center gap-2.5 px-4 py-3';
@@ -72,21 +84,23 @@ export function CustomerList(props: Props) {
         </select>
       </div>
 
-      <div className="-mx-3 mb-3 flex gap-2 overflow-x-auto px-3 pb-1.5 pt-0.5 [scrollbar-width:none] md:mx-0 md:flex-wrap md:overflow-visible md:p-0">
+      <div className={chipsRow}>
         {STATUS_CHIPS.map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => props.onStatus(k)}
-            className={cn(
-              'inline-flex min-h-9 flex-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold',
-              props.status === k ? 'border-[#2B2118] bg-[#2B2118] text-white' : 'border-[#E7DCCB] bg-white'
-            )}
-          >
+          <Chip key={k} dark on={props.status === k} onClick={() => props.onStatus(k)}>
             {label} <b className="text-xs font-bold opacity-70"><Num>{counts[k]}</Num></b>
-          </button>
+          </Chip>
         ))}
       </div>
+      {props.tags.length > 0 && (
+        <div className={chipsRow}>
+          <span className={cn('flex-none self-center text-[13px]', muted)}>وسوم مليحة:</span>
+          {props.tags.slice(0, 8).map(([t, n]) => (
+            <Chip key={t} dark on={props.tag === t} onClick={() => props.onTag(props.tag === t ? '' : t)}>
+              # {t} <b className="text-xs font-bold opacity-70"><Num>{n}</Num></b>
+            </Chip>
+          ))}
+        </div>
+      )}
 
       <div className={cn(card, 'overflow-hidden p-0')}>
         <div className={cn(grid, 'border-b border-[#E7DCCB] bg-[#FBF7F0] text-[13px] font-bold max-[1080px]:hidden', muted)}>
@@ -163,7 +177,7 @@ export function CustomerList(props: Props) {
                 <CategoryPill category={top} />
               </div>
               <div className="max-[1080px]:justify-self-end max-[1080px]:[grid-area:stt]">
-                <StatusBadge isNew={g.newCount > 0} count={g.newCount} />
+                <GroupStatusBadge newCount={g.newCount} openCount={g.openCount} />
               </div>
               <div className="flex justify-end gap-1.5 max-[1080px]:justify-start max-[1080px]:border-t max-[1080px]:border-[#5A411E]/10 max-[1080px]:pt-2.5 max-[1080px]:[grid-area:act]">
                 {g.newCount > 0 && (

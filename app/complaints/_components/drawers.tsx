@@ -1,23 +1,32 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
-import { Check, ChevronDown, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import { Check, ChevronDown, Ruler, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import {
   ALERT_WINDOW_DAYS,
+  COMPLAINT_REQUESTS,
   LEVEL_TEXT,
+  RESOLUTIONS,
   categoryOf,
+  compareFix,
   countText,
   inWindow,
   levelOf,
+  sizeHot,
+  tagCounts,
   type ComplaintRecord,
+  type Resolution,
   type ProductStat,
 } from '@/app/lib/complaints/rules';
 import { displayPhone, fmtGregorian, type CustomerGroup } from '../shared';
-import { Attachments, btnGhost, btnOk, card, Dot, inputCls, LevelTag, LevelTrack, muted, Num, SeverityBadge, StatusBadge, Thumb } from './ui';
+import { Attachments, btnGhost, btnOk, card, Chip, Dot, inputCls, LevelTag, LevelTrack, muted, Num, SeverityBadge, StatusBadge, Tag, Tags, Thumb } from './ui';
 
-function Shell({ open, onClose, title, description, children, footer }: {
+export type ResolutionChange = { resolution: Resolution; given?: string | null };
+
+export function Shell({ open, onClose, title, description, children, footer }: {
   open: boolean;
   onClose: () => void;
   title: ReactNode;
@@ -48,11 +57,12 @@ type IssueProps = {
   open: boolean;
   onToggle: () => void;
   onReview: (ids: string[], note: string | null) => void;
+  onResolution: (c: ComplaintRecord, change: ResolutionChange) => void;
   onOpenProduct?: (c: ComplaintRecord) => void;
   onDelete?: (c: ComplaintRecord) => void;
 };
 
-function Issue({ c, open, onToggle, onReview, onOpenProduct, onDelete }: IssueProps) {
+function Issue({ c, open, onToggle, onReview, onResolution, onOpenProduct, onDelete }: IssueProps) {
   const [note, setNote] = useState('');
   const cat = categoryOf(c.category);
   return (
@@ -67,7 +77,7 @@ function Issue({ c, open, onToggle, onReview, onOpenProduct, onDelete }: IssuePr
           </small>
         </span>
         <SeverityBadge severity={c.severity} />
-        <StatusBadge isNew={c.status === 'new'} />
+        <StatusBadge c={c} />
         <ChevronDown className={cn('ms-auto size-5 transition-transform', muted, open && 'rotate-180')} />
       </button>
       {open && (
@@ -115,6 +125,7 @@ function Issue({ c, open, onToggle, onReview, onOpenProduct, onDelete }: IssuePr
             </b>
           </div>
           <div className="whitespace-pre-wrap rounded-xl bg-[#F0E6D6] px-3.5 py-3 leading-[1.8]">{c.description}</div>
+          <Tags tags={c.tags} />
           <Attachments items={c.attachments} />
           {c.status === 'new' ? (
             <div className="mt-3 grid gap-2">
@@ -125,11 +136,33 @@ function Issue({ c, open, onToggle, onReview, onOpenProduct, onDelete }: IssuePr
               </button>
             </div>
           ) : (
-            <p className={cn('mt-2.5 text-[13px]', muted)}>
-              راجعها {c.reviewedBy || '—'}
-              {c.reviewedAt && <> · {fmtGregorian(c.reviewedAt)}</>}
-              {c.reviewNote && <> — «{c.reviewNote}»</>}
-            </p>
+            <div className="mt-3.5 grid gap-2 border-t border-dashed border-[#E7DCCB] pt-3">
+              <div className="text-[13px] font-extrabold">حالة الحل</div>
+              <div className="flex flex-wrap gap-2">
+                {(Object.keys(RESOLUTIONS) as Resolution[]).map((r) => (
+                  <Chip key={r} on={(c.resolution ?? 'proc') === r} onClick={() => onResolution(c, { resolution: r })}>
+                    {RESOLUTIONS[r]}
+                  </Chip>
+                ))}
+              </div>
+              {c.resolution === 'solved' && (
+                <>
+                  <div className="text-[13px] font-extrabold">ما قُدِّم للعميلة</div>
+                  <div className="flex flex-wrap gap-2">
+                    {COMPLAINT_REQUESTS.map((g) => (
+                      <Chip key={g} on={c.resolutionGiven === g} onClick={() => onResolution(c, { resolution: 'solved', given: g })}>
+                        {g}
+                      </Chip>
+                    ))}
+                  </div>
+                </>
+              )}
+              <p className={cn('text-[13px]', muted)}>
+                راجعها {c.reviewedBy || '—'}
+                {c.reviewedAt && <> · {fmtGregorian(c.reviewedAt)}</>}
+                {c.reviewNote && <> — «{c.reviewNote}»</>}
+              </p>
+            </div>
           )}
           {onDelete && (
             <button type="button" className="mt-2 inline-flex min-h-8 items-center gap-1 text-[13px] font-bold text-[#B3261E]" onClick={() => onDelete(c)}>
@@ -147,12 +180,14 @@ export function CustomerSheet({
   group,
   onClose,
   onReview,
+  onResolution,
   onOpenProduct,
   onDelete,
 }: {
   group: CustomerGroup | null;
   onClose: () => void;
   onReview: (ids: string[], note: string | null) => void;
+  onResolution: (c: ComplaintRecord, change: ResolutionChange) => void;
   onOpenProduct: (c: ComplaintRecord) => void;
   onDelete?: (c: ComplaintRecord) => void;
 }) {
@@ -212,6 +247,7 @@ export function CustomerSheet({
           open={openId === c.id}
           onToggle={() => setOpenId(openId === c.id ? null : c.id)}
           onReview={onReview}
+          onResolution={onResolution}
           onOpenProduct={c.sku || c.sallaProductId ? onOpenProduct : undefined}
           onDelete={onDelete}
         />
@@ -246,10 +282,15 @@ export function ProductSheet({
   all,
   threshold,
   now,
+  fixedAt,
+  onFix,
   onClose,
   onOpenComplaint,
 }: {
   product: ProductStat | null;
+  /** ISO date the product was marked fixed, if any. */
+  fixedAt: string | null;
+  onFix: (fixed: boolean) => void;
   /** Every loaded complaint for this product, not just the last 30 days. */
   all: ComplaintRecord[];
   threshold: number;
@@ -270,6 +311,9 @@ export function ProductSheet({
   };
   const cats = count((c) => c.category);
   const sizes = count((c) => c.size);
+  const hot = sizeHot(win);
+  const tags = tagCounts(win);
+  const fix = fixedAt ? compareFix(all, fixedAt, now) : null;
 
   return (
     <Shell
@@ -286,6 +330,18 @@ export function ProductSheet({
       }
       footer={<button type="button" className={btnGhost} onClick={onClose}>إغلاق</button>}
     >
+      {hot && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#F0D49A] bg-[#FCEBCB] px-3.5 py-2 text-sm">
+          <span>
+            <b className="me-1.5 text-[#9A5B00]">تركّز في مقاس واحد</b>
+            <Num>{hot.n}</Num> من <Num>{hot.total}</Num> شكاوى في المقاس <Num>{hot.size}</Num> — راجع جدول المقاسات
+          </span>
+          <Link href="/salla/size-guides" className="inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap rounded-full bg-[#F0E6D6] px-3.5 text-[13.5px] font-bold text-[#6F5636] hover:bg-[#E8DAC2]">
+            <Ruler className="size-4" />
+            أدلة المقاسات
+          </Link>
+        </div>
+      )}
       <div className={cn(card, 'p-[18px]')}>
         <div className="mb-[9px] flex items-center justify-between gap-2">
           <span className="font-bold">{countText(n)} خلال 30 يومًا</span>
@@ -306,6 +362,52 @@ export function ProductSheet({
           <Bars rows={sizes.map(([k, v]) => ({ key: k, label: <Num>{k}</Num>, v }))} color="#8A6D47" />
         </>
       )}
+      {tags.length > 0 && (
+        <>
+          <div className="-mb-1 mt-1 text-sm font-extrabold">الوسوم الأكثر</div>
+          <div className="flex flex-wrap gap-2">
+            {tags.map(([t, v]) => <Tag key={t} count={v}>{t}</Tag>)}
+          </div>
+        </>
+      )}
+      <div className={cn(card, 'p-[18px]')}>
+        <div className="mb-[9px] flex items-center justify-between gap-2">
+          <span className="font-bold">متابعة الإصلاح</span>
+          {fix && <LevelTag level="ok">أُصلح منذ <Num>{fix.daysSince}</Num> يومًا</LevelTag>}
+        </div>
+        {!fix ? (
+          <>
+            <p className={cn('text-[13px]', muted)}>إن عُدِّل المنتج أو أُصلحت مشكلته، سجّل التاريخ لتقارن الشكاوى قبله وبعده.</p>
+            <button type="button" className={cn(btnGhost, 'mt-2.5 min-h-9 px-3 text-sm')} onClick={() => onFix(true)}>سجّل أنه أُصلح اليوم</button>
+          </>
+        ) : (
+          <>
+            <div className="my-3 grid grid-cols-2 gap-2.5">
+              <div className="rounded-xl bg-[#F0E6D6] p-2.5 text-center">
+                <b className="block text-[22px] font-extrabold"><Num>{fix.before}</Num></b>
+                <small className={cn('text-xs', muted)}>قبل الإصلاح (30 يومًا)</small>
+              </div>
+              <div className="rounded-xl bg-[#F0E6D6] p-2.5 text-center">
+                <b className="block text-[22px] font-extrabold"><Num>{fix.after}</Num></b>
+                <small className={cn('text-xs', muted)}>بعد الإصلاح (<Num>{fix.daysSince}</Num> يومًا)</small>
+              </div>
+            </div>
+            {fix.daysSince < 7 ? (
+              <p className={cn('text-[13px]', muted)}>تلزم 7 أيام على الأقل بعد الإصلاح لمقارنة موثوقة (مضى <Num>{fix.daysSince}</Num>).</p>
+            ) : fix.weeklyBefore === null ? (
+              <p className={cn('text-[13px]', muted)}>لا شكاوى قبل الإصلاح للمقارنة.</p>
+            ) : (
+              <p className="text-sm">
+                المعدل الأسبوعي: <b><Num>{fix.weeklyBefore.toFixed(1)}</Num></b> ← <b><Num>{fix.weeklyAfter!.toFixed(1)}</Num></b>{' '}
+                <span className={cn('rounded-full px-2.5 py-[3px] text-[13px] font-extrabold', fix.change! > 0 ? 'bg-[#FBE3E1] text-[#B3261E]' : fix.change! < 0 ? 'bg-[#E3F3E9] text-[#2F7D4F]' : 'bg-[#F1EBE0]')}>
+                  {fix.change! > 0 ? '↑' : fix.change! < 0 ? '↓' : '■'} <Num>{Math.abs(fix.change!)}%</Num>
+                </span>
+              </p>
+            )}
+            <button type="button" className={cn('mt-1 min-h-8 text-sm font-bold', muted)} onClick={() => onFix(false)}>إلغاء التسجيل</button>
+          </>
+        )}
+      </div>
       <div className="-mb-1 mt-1 text-sm font-extrabold">كل الشكاوى (<Num>{all.length}</Num>)</div>
       {[...all]
         .sort((a, b) => b.complaintDate.localeCompare(a.complaintDate))
@@ -323,7 +425,7 @@ export function ProductSheet({
               </small>
             </span>
             <SeverityBadge severity={c.severity} />
-            <StatusBadge isNew={c.status === 'new'} short />
+            <StatusBadge c={c} />
           </button>
         ))}
     </Shell>

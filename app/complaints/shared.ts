@@ -7,6 +7,8 @@ import {
   categoryOf,
   customerKeyOf,
   inWindow,
+  isOpenAfterReview,
+  statusText,
   type ComplaintRecord,
 } from '@/app/lib/complaints/rules';
 
@@ -40,6 +42,8 @@ export type CustomerGroup = {
   city: string | null;
   items: ComplaintRecord[];
   newCount: number;
+  /** Reviewed but not solved yet. */
+  openCount: number;
   /** ISO date of the latest complaint. */
   last: string;
   /** Has an unreviewed urgent complaint. */
@@ -65,6 +69,7 @@ export function groupByCustomer(list: ComplaintRecord[], now: Date): CustomerGro
       city: pick('customerCity') as string | null,
       items,
       newCount: items.filter((c) => c.status === 'new').length,
+      openCount: items.filter(isOpenAfterReview).length,
       last: items[0].complaintDate,
       hot: items.some((c) => c.severity === 'urgent' && c.status === 'new'),
       repeat: items.filter((c) => inWindow(c, now, 0, 30)).length > 1,
@@ -73,12 +78,28 @@ export function groupByCustomer(list: ComplaintRecord[], now: Date): CustomerGro
 }
 
 export function complaintsCsv(list: ComplaintRecord[]): string {
-  const header = ['العميلة', 'الجوال', 'المدينة', 'رقم الطلب', 'الفئة', 'الأولوية', 'رمز المنتج', 'المنتج', 'المقاس', 'التاريخ', 'المراجعة', 'طلب العميلة', 'الوصف', 'سجّلها', 'بلاغ الموظفة', 'ملاحظة المراجعة'];
+  const header = ['العميلة', 'الجوال', 'المدينة', 'رقم الطلب', 'الفئة', 'الأولوية', 'رمز المنتج', 'المنتج', 'المقاس', 'التاريخ', 'الحالة', 'ما قُدِّم', 'الوسوم', 'طلب العميلة', 'الوصف', 'سجّلها', 'بلاغ الموظفة', 'ملاحظة المراجعة'];
   const rows = list.map((c) => [
     c.customerName, displayPhone(c.customerPhone), c.customerCity, c.orderNumber, categoryOf(c.category).name,
     severityLabel(c.severity), c.sku, c.productName, c.size, c.complaintDate.slice(0, 10),
-    c.status === 'new' ? 'جديدة' : 'تمت المراجعة', c.request, c.description, c.createdBy, c.reportedBy, c.reviewNote,
+    statusText(c), c.resolution === 'solved' ? c.resolutionGiven : '', c.tags.join(' | '), c.request, c.description, c.createdBy, c.reportedBy, c.reviewNote,
   ]);
+  return toCsv([header, ...rows]);
+}
+
+/** Excel-friendly CSV: BOM so Arabic opens correctly, every cell quoted. */
+export function toCsv(rows: unknown[][]): string {
   const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  return '﻿' + [header, ...rows].map((r) => r.map(cell).join(',')).join('\n');
+  return '﻿' + rows.map((r) => r.map(cell).join(',')).join('\n');
+}
+
+export function downloadCsv(text: string, name: string) {
+  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(a.href);
 }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { complaintsActor, complaintsErrorResponse } from '@/app/lib/complaints/auth';
 import { ComplaintError, parseComplaintInput } from '@/app/lib/complaints/rules';
-import { createComplaint, getAlertThreshold, listComplaints } from '@/app/lib/complaints/service';
+import { createComplaint, getAlertThreshold, listComplaints, listProductFixes } from '@/app/lib/complaints/service';
 import { MERCHANT_ID } from '@/app/lib/order-prep/queue';
 
 export const runtime = 'nodejs';
@@ -20,11 +20,12 @@ export async function GET(request: NextRequest) {
     if (!Number.isInteger(days) || days < 1 || days > 365) throw new ComplaintError('days بين 1 و365');
     const status = params.get('status');
     if (status && status !== 'new' && status !== 'reviewed') throw new ComplaintError('status يجب أن يكون new أو reviewed');
-    const [complaints, threshold] = await Promise.all([
+    const [complaints, threshold, fixes] = await Promise.all([
       listComplaints({ days, status: status as 'new' | 'reviewed' | null }),
       getAlertThreshold(),
+      listProductFixes(),
     ]);
-    return NextResponse.json({ complaints, threshold, now: new Date().toISOString() });
+    return NextResponse.json({ complaints, threshold, fixes, now: new Date().toISOString() });
   } catch (error) {
     return complaintsErrorResponse(error, 'list');
   }

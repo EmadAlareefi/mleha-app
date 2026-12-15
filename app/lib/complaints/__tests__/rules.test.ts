@@ -119,6 +119,9 @@ const rec = (over: Partial<ComplaintRecord>): ComplaintRecord => ({
   reviewedBy: null,
   reviewedAt: null,
   reviewNote: null,
+  tags: [],
+  resolution: null,
+  resolutionGiven: null,
   complaintDate: '2026-12-15T09:00:00Z',
   createdAt: '2026-12-15T09:00:00Z',
   ...over,
@@ -166,4 +169,35 @@ test('alert fires once per 30 days after reaching the limit', () => {
   assert.equal(shouldSendAlert({ count: 6, threshold: 5, lastSentAt: new Date('2026-12-01T09:00:00Z'), now }), false);
   assert.equal(shouldSendAlert({ count: 6, threshold: 5, lastSentAt: new Date('2026-11-14T09:00:00Z'), now }), true);
   assert.equal(shouldSendAlert({ count: 9, threshold: 0, lastSentAt: null, now }), false);
+});
+
+test('tags: strips #, dedupes, limits; tag counts sort by use', async () => {
+  const { parseTags, tagCounts } = await import('../rules');
+  assert.deepEqual(parseTags(['#مقاس صغير', 'مقاس صغير', '  لون  ']), ['مقاس صغير', 'لون']);
+  assert.deepEqual(parseTags(undefined), []);
+  assert.throws(() => parseTags('x'), ComplaintError);
+  assert.throws(() => parseTags(Array.from({ length: 11 }, (_, i) => `t${i}`)), ComplaintError);
+  assert.deepEqual(tagCounts([{ tags: ['a', 'b'] }, { tags: ['b'] }]), [['b', 2], ['a', 1]]);
+  assert.equal(parseComplaintInput({ orderNumber: '1', category: 'size', description: 'x', tags: ['#ضيق'] }).tags[0], 'ضيق');
+});
+
+test('size concentration needs 3+ complaints and half of them', async () => {
+  const { sizeHot } = await import('../rules');
+  const s = (size: string | null) => ({ size });
+  assert.equal(sizeHot([s('M'), s('M'), s('L')]), null);
+  assert.deepEqual(sizeHot([s('M'), s('M'), s('M'), s('L'), s(null)]), { size: 'M', n: 3, total: 5 });
+});
+
+test('fix comparison: before = 30 days before the fix, after = since; needs 7 days', async () => {
+  const { compareFix } = await import('../rules');
+  const now = new Date('2026-12-15T09:00:00Z');
+  const ago = (d: number) => ({ complaintDate: new Date(now.getTime() - d * 86400000).toISOString() });
+  const fixedAt = ago(14).complaintDate;
+  const items = [ago(1), ago(20), ago(25), ago(30), ago(50)];
+  const r = compareFix(items, fixedAt, now);
+  assert.equal(r.daysSince, 14);
+  assert.equal(r.before, 3);
+  assert.equal(r.after, 1);
+  assert.equal(r.change, -29); // 0.7/week before → 0.5/week after
+  assert.equal(compareFix(items, ago(3).complaintDate, now).weeklyBefore, null);
 });

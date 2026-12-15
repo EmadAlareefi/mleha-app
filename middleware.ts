@@ -68,6 +68,8 @@ const PUBLIC_PATHS = [
   '/api/shipping-info',
   '/api/expenses/process-subscriptions',
   '/api/expenses/sync-invoices',
+  // Shipment problem detector: Vercel Cron, guarded by CRON_SECRET in the route.
+  '/api/complaints/shipments/detect',
   '/salla/webhook',
   '/logo.png',
   '/manifest.webmanifest',
@@ -96,11 +98,12 @@ const isExpenseApiKeyRequest = (req: { method: string; nextUrl: { pathname: stri
   return req.method === 'PATCH' && !!id && !EXPENSE_SUBROUTES.has(id);
 };
 
-// Complaints integration (Maleha): GET/POST on exactly /api/complaints with a
-// bearer key skip the session check; the route verifies COMPLAINTS_API_KEY.
+// Complaints integration (Maleha): GET/POST on exactly /api/complaints and
+// /api/complaints/shipments with a bearer key skip the session check; the
+// routes verify COMPLAINTS_API_KEY.
 const isComplaintsApiKeyRequest = (req: { method: string; nextUrl: { pathname: string }; headers: Headers }) =>
   /^bearer(\s|$)/i.test(req.headers.get('authorization') || '') &&
-  req.nextUrl.pathname.replace(/\/$/, '') === '/api/complaints' &&
+  ['/api/complaints', '/api/complaints/shipments'].includes(req.nextUrl.pathname.replace(/\/$/, '')) &&
   (req.method === 'GET' || req.method === 'POST');
 
 const isPublicPath = (pathname: string) =>

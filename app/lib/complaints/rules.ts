@@ -58,9 +58,25 @@ export type ComplaintRecord = {
   reviewedBy: string | null;
   reviewedAt: string | null;
   reviewNote: string | null;
+  tags: string[];
+  resolution: Resolution | null;
+  resolutionGiven: string | null;
   complaintDate: string;
   createdAt: string;
 };
+
+export const RESOLUTIONS = { proc: 'قيد المعالجة', waiting: 'بانتظار العميلة', solved: 'تم الحل' } as const;
+export type Resolution = keyof typeof RESOLUTIONS;
+export const isResolution = (v: unknown): v is Resolution => typeof v === 'string' && v in RESOLUTIONS;
+
+/** Display status: new until reviewed, then the resolution (default «قيد المعالجة»). */
+export function statusText(c: { status: string; resolution: string | null }): string {
+  if (c.status === 'new') return 'جديدة';
+  return RESOLUTIONS[(isResolution(c.resolution) ? c.resolution : 'proc')];
+}
+/** Reviewed but not solved yet. */
+export const isOpenAfterReview = (c: { status: string; resolution: string | null }) => c.status !== 'new' && c.resolution !== 'solved';
+export const isSolved = (c: { status: string; resolution: string | null }) => c.status !== 'new' && c.resolution === 'solved';
 
 export class ComplaintError extends Error {
   constructor(message: string, public status = 400) {
@@ -85,6 +101,7 @@ export type ComplaintInput = {
   shipmentRef: string | null;
   attachments: ComplaintAttachment[];
   reportedBy: string | null;
+  tags: string[];
   complaintDate: Date | null;
 };
 
@@ -137,7 +154,7 @@ export function guessAttachmentType(url: string): AttachmentType {
   return 'file';
 }
 
-function parseAttachments(value: unknown): ComplaintAttachment[] {
+export function parseAttachments(value: unknown): ComplaintAttachment[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) throw new ComplaintError('المرفقات يجب أن تكون قائمة (attachments)');
   if (value.length > 20) throw new ComplaintError('الحد الأقصى 20 مرفقًا');
@@ -152,7 +169,24 @@ function parseAttachments(value: unknown): ComplaintAttachment[] {
   });
 }
 
+/** Tags: up to 10, «#» and extra spaces removed, duplicates dropped. */
+export function parseTags(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new ComplaintError('الوسوم يجب أن تكون قائمة نصوص (tags)');
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') throw new ComplaintError('الوسوم يجب أن تكون قائمة نصوص (tags)');
+    const tag = item.replace(/^#+/, '').replace(/\s+/g, ' ').trim();
+    if (!tag) continue;
+    if (tag.length > 40) throw new ComplaintError('الوسم أطول من 40 حرفًا');
+    if (!out.includes(tag)) out.push(tag);
+  }
+  if (out.length > 10) throw new ComplaintError('الحد الأقصى 10 وسوم');
+  return out;
+}
+
 const KNOWN_FIELDS = new Set([
+  'tags',
   'externalId', 'orderNumber', 'customerName', 'customerPhone', 'customerCity', 'sku', 'size', 'category',
   'severity', 'request', 'description', 'shipmentRef', 'attachments', 'reportedBy', 'complaintDate',
 ]);
@@ -194,6 +228,7 @@ export function parseComplaintInput(body: unknown): ComplaintInput {
     shipmentRef: text(data, 'shipmentRef', 80),
     attachments: parseAttachments(data.attachments),
     reportedBy: text(data, 'reportedBy', 80),
+    tags: parseTags(data.tags),
     complaintDate,
   };
 }
@@ -309,6 +344,49 @@ export function countText(n: number): string {
 export function percentChange(current: number, previous: number): number | null {
   if (!previous) return null;
   return Math.round(((current - previous) / previous) * 100);
+}
+
+/**
+ * Complaints concentrated in one size: 3 or more, and at least half of the
+ * product's complaints (pass the last-30-days list).
+ */
+export function sizeHot(items: { size: string | null }[]): { size: string; n: number; total: number } | null {
+  const counts = new Map<string, number>();
+  for (const c of items) if (c.size) counts.set(c.size, (counts.get(c.size) ?? 0) + 1);
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+  if (!top || top[1] < 3 || top[1] / items.length < 0.5) return null;
+  return { size: top[0], n: top[1], total: items.length };
+}
+
+export type FixComparison = {
+  daysSince: number;
+  /** Complaints in the 30 days before the fix. */
+  before: number;
+  /** Complaints since the fix. */
+  after: number;
+  /** Weekly rates; null until 7 days have passed or with nothing before. */
+  weeklyBefore: number | null;
+  weeklyAfter: number | null;
+  change: number | null;
+};
+
+/** Before/after a product fix, as weekly complaint rates. */
+export function compareFix(items: { complaintDate: string }[], fixedAt: string, now: Date): FixComparison {
+  const daysSince = Math.max(0, ageInDays(fixedAt, now));
+  const ages = items.map((c) => ageInDays(c.complaintDate, now));
+  const before = ages.filter((a) => a > daysSince && a <= daysSince + 30).length;
+  const after = ages.filter((a) => a <= daysSince).length;
+  if (daysSince < 7 || before === 0) return { daysSince, before, after, weeklyBefore: null, weeklyAfter: null, change: null };
+  const weeklyBefore = (before / 30) * 7;
+  const weeklyAfter = (after / daysSince) * 7;
+  return { daysSince, before, after, weeklyBefore, weeklyAfter, change: Math.round(((weeklyAfter - weeklyBefore) / weeklyBefore) * 100) };
+}
+
+/** Tag counts, most used first. */
+export function tagCounts(items: { tags: string[] }[]): [string, number][] {
+  const m = new Map<string, number>();
+  for (const c of items) for (const t of c.tags) m.set(t, (m.get(t) ?? 0) + 1);
+  return [...m.entries()].sort((a, b) => b[1] - a[1]);
 }
 
 // ---------------------------------------------------------------- alerts

@@ -10,13 +10,17 @@ import {
   DEFAULT_ALERT_THRESHOLD,
   productKeyOf,
   productStats,
+  sizeHot,
+  tagCounts,
   type ComplaintRecord,
 } from '@/app/lib/complaints/rules';
-import { complaintsCsv, fmtHijriMonth, fmtMonth, groupByCustomer, SEVERITY_WEIGHT, displayPhone } from './shared';
-import { AlertsStrip, CategoryRing, Kpis, TopProducts, Trend } from './_components/overview';
+import type { Carrier, ExpectedDays, ShipmentIssueRecord } from '@/app/lib/complaints/shipping-rules';
+import { complaintsCsv, downloadCsv, fmtHijriMonth, fmtMonth, groupByCustomer, SEVERITY_WEIGHT, displayPhone } from './shared';
+import { AlertsStrip, CategoryRing, complaintAlerts, Kpis, TopProducts, Trend } from './_components/overview';
+import { ShippingTab, shipmentsCsv } from './_components/shipping-tab';
 import { BulkBar, CustomerList, statusMatch, type StatusFilter } from './_components/customer-list';
 import { ProductsTab } from './_components/products-tab';
-import { CustomerSheet, ProductSheet } from './_components/drawers';
+import { CustomerSheet, ProductSheet, type ResolutionChange } from './_components/drawers';
 import { ReviewQueue } from './_components/review-queue';
 import { AddComplaint } from './_components/add-complaint';
 import { btnGhost, btnPrimary, muted, Num } from './_components/ui';
@@ -36,14 +40,20 @@ export default function ComplaintsPage() {
 
   const [complaints, setComplaints] = useState<ComplaintRecord[]>([]);
   const [threshold, setThreshold] = useState(DEFAULT_ALERT_THRESHOLD);
+  const [fixes, setFixes] = useState<Record<string, string>>({});
+  const [ships, setShips] = useState<ShipmentIssueRecord[]>([]);
+  const [shipTotals, setShipTotals] = useState<Record<Carrier, number>>({ smsa: 0, ajex: 0, other: 0 });
+  const [expectedDays, setExpectedDays] = useState<ExpectedDays | null>(null);
+  const [shipError, setShipError] = useState('');
   const [now, setNow] = useState(() => new Date());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
-  const [tab, setTab] = useState<'main' | 'prod'>('main');
+  const [tab, setTab] = useState<'main' | 'prod' | 'ship'>('main');
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
   const [status, setStatus] = useState<StatusFilter>('all');
+  const [tag, setTag] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [openCustomer, setOpenCustomer] = useState<string | null>(null);
   const [openProduct, setOpenProduct] = useState<string | null>(null);
@@ -57,12 +67,25 @@ export default function ComplaintsPage() {
     setLoading(true);
     setLoadError('');
     try {
+      // Shipments load on their own so a carrier hiccup never hides the complaints.
+      const shipsLoad = fetch('/api/complaints/shipments?days=120', { cache: 'no-store' })
+        .then(async (r) => {
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.error || 'تعذر تحميل مشاكل الشحن');
+          setShips(d.issues);
+          setShipTotals(d.totals);
+          setExpectedDays(d.expectedDays);
+          setShipError('');
+        })
+        .catch((e) => setShipError(e instanceof Error ? e.message : 'تعذر تحميل مشاكل الشحن'));
       const res = await fetch('/api/complaints?days=120', { cache: 'no-store' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'تعذر تحميل الشكاوى');
       setComplaints(data.complaints);
       setThreshold(data.threshold);
+      setFixes(data.fixes ?? {});
       setNow(new Date(data.now));
+      await shipsLoad;
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'تعذر تحميل الشكاوى');
     } finally {
@@ -98,9 +121,9 @@ export default function ComplaintsPage() {
       list.map((c) =>
         ids.includes(c.id)
           ? undo
-            ? { ...c, status: 'new', reviewedAt: null, reviewedBy: null, reviewNote: null }
+            ? { ...c, status: 'new', reviewedAt: null, reviewedBy: null, reviewNote: null, resolution: null, resolutionGiven: null }
             : c.status === 'new'
-              ? { ...c, status: 'reviewed', reviewedAt: at, reviewedBy: reviewer, reviewNote: note }
+              ? { ...c, status: 'reviewed', reviewedAt: at, reviewedBy: reviewer, reviewNote: note, resolution: 'proc', resolutionGiven: null }
               : c
           : c
       )
@@ -124,6 +147,45 @@ export default function ComplaintsPage() {
     return ok;
   }, [complaints, postReview, showToast]);
 
+  const setResolution = useCallback(async (c: ComplaintRecord, change: ResolutionChange) => {
+    const res = await fetch(`/api/complaints/${c.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(change),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast({ msg: data.error || 'تعذر حفظ الحالة' });
+      return;
+    }
+    setComplaints((list) => list.map((x) => (x.id === c.id ? data.complaint : x)));
+  }, [showToast]);
+
+  const setFix = useCallback(async (productKey: string, fixed: boolean) => {
+    const res = await fetch('/api/complaints/product-fix', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ productKey, fixed }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast({ msg: data.error || 'تعذر الحفظ' });
+      return;
+    }
+    setFixes((f) => {
+      const next = { ...f };
+      if (data.fixedAt) next[productKey] = data.fixedAt;
+      else delete next[productKey];
+      return next;
+    });
+    showToast({ msg: fixed ? 'سُجّل تاريخ الإصلاح' : 'أُلغي تسجيل الإصلاح' });
+  }, [showToast]);
+
+  const shipSaved = useCallback((issue: ShipmentIssueRecord, msg: string, undo?: () => void) => {
+    setShips((list) => (list.some((x) => x.id === issue.id) ? list.map((x) => (x.id === issue.id ? issue : x)) : [issue, ...list]));
+    showToast({ msg, undo: undo ? () => { undo(); setToast(null); } : undefined });
+  }, [showToast]);
+
   const remove = useCallback(async (c: ComplaintRecord) => {
     if (!window.confirm('حذف هذه الشكوى نهائيًا؟')) return;
     const res = await fetch(`/api/complaints/${c.id}`, { method: 'DELETE' });
@@ -140,6 +202,15 @@ export default function ComplaintsPage() {
   const newItems = useMemo(() => complaints.filter((c) => c.status === 'new'), [complaints]);
   const products = useMemo(() => productStats(complaints, now), [complaints, now]);
   const over = products.filter((p) => p.n >= threshold);
+  const hotSize = useMemo(() => {
+    for (const p of products) {
+      const h = sizeHot(p.items);
+      if (h) return { product: p, ...h };
+    }
+    return null;
+  }, [products]);
+  const tags = useMemo(() => tagCounts(complaints), [complaints]);
+  const shipsNew = ships.filter((x) => !x.dismissed && x.claimStatus === 'new').length;
   const allGroups = useMemo(() => groupByCustomer(complaints, now), [complaints, now]);
 
   const rows = useMemo(() => {
@@ -147,14 +218,15 @@ export default function ComplaintsPage() {
     const digits = q.replace(/\D/g, '');
     const matches = (c: ComplaintRecord) => {
       if (category !== 'all' && c.category !== category) return false;
+      if (tag && !c.tags.includes(tag)) return false;
       if (!q) return true;
-      const hay = [c.customerName, c.customerPhone, displayPhone(c.customerPhone), c.orderNumber, c.sku, c.productName].join(' ').toLowerCase();
+      const hay = [c.customerName, c.customerPhone, displayPhone(c.customerPhone), c.orderNumber, c.sku, c.productName, ...c.tags].join(' ').toLowerCase();
       return hay.includes(q.toLowerCase()) || (digits.length >= 4 && (c.customerPhone ?? '').replace(/\D/g, '').includes(digits.replace(/^0/, '')));
     };
     return groupByCustomer(complaints.filter(matches), now)
       .filter((g) => statusMatch(g, status))
       .sort((a, b) => Number(b.newCount > 0) - Number(a.newCount > 0) || b.last.localeCompare(a.last));
-  }, [complaints, now, query, category, status]);
+  }, [complaints, now, query, category, status, tag]);
 
   const customer = openCustomer ? allGroups.find((g) => g.key === openCustomer) ?? null : null;
   const product = openProduct ? products.find((p) => p.key === openProduct) ?? null : null;
@@ -171,18 +243,10 @@ export default function ComplaintsPage() {
     if (q.length) setQueue(q);
   };
 
-  const exportCsv = () => {
-    const blob = new Blob([complaintsCsv(complaints)], { type: 'text/csv;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `complaints-${now.toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(a.href);
-  };
+  const exportCsv = () => downloadCsv(complaintsCsv(complaints), `complaints-${now.toISOString().slice(0, 10)}.csv`);
+  const exportShipCsv = () => downloadCsv(shipmentsCsv(ships), `shipping-${now.toISOString().slice(0, 10)}.csv`);
 
-  const tabBtn = (k: 'main' | 'prod', label: string, count?: number) => (
+  const tabBtn = (k: 'main' | 'prod' | 'ship', label: string, count?: number) => (
     <button
       type="button"
       role="tab"
@@ -210,6 +274,7 @@ export default function ComplaintsPage() {
             <div className="inline-flex max-w-full overflow-auto rounded-xl bg-[#F0E6D6] p-1 max-md:flex max-md:w-full" role="tablist">
               {tabBtn('main', 'الشكاوى')}
               {tabBtn('prod', 'المنتجات', over.length)}
+              {tabBtn('ship', 'الشحن', shipsNew)}
             </div>
             <div className="flex flex-wrap items-center gap-2 print:hidden max-md:w-full">
               <button type="button" className={cn(btnGhost, 'px-3')} onClick={() => void load()} aria-label="تحديث" title="تحديث" disabled={loading}>
@@ -223,21 +288,26 @@ export default function ComplaintsPage() {
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
-                  <DropdownMenuItem onSelect={exportCsv}>ملف Excel (CSV)</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={exportCsv}>الشكاوى — Excel (CSV)</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={exportShipCsv}>مشاكل الشحن — Excel (CSV)</DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => window.print()}>
                     <Printer className="size-4" />
                     طباعة / PDF
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
-              <button type="button" className={btnGhost} onClick={() => setAdding(true)}>
-                <Plus className="size-[18px]" />
-                إضافة شكوى
-              </button>
-              <button type="button" className={btnPrimary} onClick={startReview} disabled={!newItems.length}>
-                {newItems.length ? <ListChecks className="size-[18px]" /> : <Check className="size-[18px]" />}
-                {newItems.length ? <>مراجعة الجديدة <Num>{newItems.length}</Num></> : 'لا شكاوى جديدة'}
-              </button>
+              {tab !== 'ship' && (
+                <>
+                  <button type="button" className={btnGhost} onClick={() => setAdding(true)}>
+                    <Plus className="size-[18px]" />
+                    إضافة شكوى
+                  </button>
+                  <button type="button" className={btnPrimary} onClick={startReview} disabled={!newItems.length}>
+                    {newItems.length ? <ListChecks className="size-[18px]" /> : <Check className="size-[18px]" />}
+                    {newItems.length ? <>مراجعة الجديدة <Num>{newItems.length}</Num></> : 'لا شكاوى جديدة'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -252,7 +322,7 @@ export default function ComplaintsPage() {
             <div className={cn('py-24 text-center', muted)}>جارٍ تحميل الشكاوى…</div>
           ) : tab === 'main' ? (
             <section>
-              <AlertsStrip newItems={newItems} over={over} onReview={startReview} onOpenProduct={setOpenProduct} />
+              <AlertsStrip items={complaintAlerts({ newItems, over, hotSize, onReview: startReview, onOpenProduct: setOpenProduct })} />
               <Kpis list={complaints} now={now} />
               <div className="mb-4 grid grid-cols-[1.1fr_1fr] gap-3.5 max-[900px]:grid-cols-1">
                 <CategoryRing
@@ -265,7 +335,7 @@ export default function ComplaintsPage() {
                 />
                 <TopProducts products={products} threshold={threshold} onOpen={setOpenProduct} onAll={() => setTab('prod')} />
               </div>
-              <Trend list={complaints} now={now} />
+              <Trend dates={complaints.map((c) => c.complaintDate)} now={now} />
               <div ref={chipsRef}>
                 <CustomerList
                   allGroups={allGroups}
@@ -276,6 +346,9 @@ export default function ComplaintsPage() {
                   onCategory={setCategory}
                   status={status}
                   onStatus={setStatus}
+                  tags={tags}
+                  tag={tag}
+                  onTag={setTag}
                   selected={selected}
                   onSelect={(keys, on) =>
                     setSelected((s) => {
@@ -289,9 +362,29 @@ export default function ComplaintsPage() {
                 />
               </div>
             </section>
+          ) : tab === 'prod' ? (
+            <section>
+              <ProductsTab products={products} threshold={threshold} fixes={fixes} now={now} onOpen={setOpenProduct} />
+            </section>
           ) : (
             <section>
-              <ProductsTab products={products} threshold={threshold} onOpen={setOpenProduct} />
+              {shipError && (
+                <div className="mb-4 rounded-xl border border-[#F1BDB9] bg-[#FBE3E1] px-4 py-3 text-[#B3261E]">{shipError}</div>
+              )}
+              <ShippingTab
+                issues={ships}
+                totals={shipTotals}
+                expectedDays={expectedDays}
+                complaints={complaints}
+                now={now}
+                onSaved={shipSaved}
+                onError={(msg) => showToast({ msg })}
+                onExpectedDays={(cfg) => {
+                  setExpectedDays(cfg);
+                  showToast({ msg: 'حُفظت المدد — تُطبَّق في الفحص القادم' });
+                }}
+                onOpenComplaint={(c) => setOpenCustomer(allGroups.find((g) => g.items.some((x) => x.id === c.id))?.key ?? null)}
+              />
             </section>
           )}
         </div>
@@ -312,6 +405,7 @@ export default function ComplaintsPage() {
           group={customer}
           onClose={() => setOpenCustomer(null)}
           onReview={(ids, note) => void review(ids, note)}
+          onResolution={(c, change) => void setResolution(c, change)}
           onOpenProduct={(c) => {
             const key = productKeyOf(c);
             if (!key) return;
@@ -325,6 +419,8 @@ export default function ComplaintsPage() {
           all={productAll}
           threshold={threshold}
           now={now}
+          fixedAt={openProduct ? fixes[openProduct] ?? null : null}
+          onFix={(fixed) => openProduct && void setFix(openProduct, fixed)}
           onClose={() => setOpenProduct(null)}
           onOpenComplaint={(c) => {
             setOpenProduct(null);

@@ -10,6 +10,7 @@ import {
   ALERT_WINDOW_DAYS,
   ComplaintError,
   DEFAULT_ALERT_THRESHOLD,
+  isResolution,
   productKeyOf,
   shouldSendAlert,
   type ComplaintAttachment,
@@ -56,6 +57,9 @@ export function toRecord(c: Complaint): ComplaintRecord {
     reviewedBy: c.reviewedBy,
     reviewedAt: c.reviewedAt?.toISOString() ?? null,
     reviewNote: c.reviewNote,
+    tags: c.tags ?? [],
+    resolution: isResolution(c.resolution) ? c.resolution : null,
+    resolutionGiven: c.resolutionGiven,
     complaintDate: c.complaintDate.toISOString(),
     createdAt: c.createdAt.toISOString(),
   };
@@ -160,6 +164,7 @@ export async function createComplaint(
         shipmentRef: input.shipmentRef,
         attachments: input.attachments as unknown as Prisma.InputJsonValue,
         reportedBy: input.reportedBy,
+        tags: input.tags,
         createdBy: meta.createdBy,
         source: meta.source,
         complaintDate: input.complaintDate ?? new Date(),
@@ -261,11 +266,55 @@ export async function reviewComplaints(args: { ids: string[]; note: string | nul
   const result = args.undo
     ? await prisma.complaint.updateMany({
         where: { id: { in: ids }, status: 'reviewed' },
-        data: { status: 'new', reviewedBy: null, reviewedAt: null, reviewNote: null },
+        data: { status: 'new', reviewedBy: null, reviewedAt: null, reviewNote: null, resolution: null, resolutionGiven: null },
       })
     : await prisma.complaint.updateMany({
         where: { id: { in: ids }, status: 'new' },
-        data: { status: 'reviewed', reviewedBy: args.reviewer, reviewedAt: new Date(), reviewNote: args.note },
+        data: { status: 'reviewed', reviewedBy: args.reviewer, reviewedAt: new Date(), reviewNote: args.note, resolution: 'proc', resolutionGiven: null },
       });
   return result.count;
+}
+
+/**
+ * After review: قيد المعالجة / بانتظار العميلة / تم الحل, and what the customer
+ * was given once solved (defaults to what she asked for).
+ */
+export async function setResolution(id: string, body: unknown): Promise<ComplaintRecord> {
+  const data = (body ?? {}) as { resolution?: unknown; given?: unknown };
+  if (!isResolution(data.resolution)) throw new ComplaintError('حالة الحل غير صالحة');
+  const current = await prisma.complaint.findUnique({ where: { id } });
+  if (!current) throw new ComplaintError('الشكوى غير موجودة', 404);
+  if (current.status === 'new') throw new ComplaintError('راجع الشكوى أولًا');
+  let given: string | null = null;
+  if (data.resolution === 'solved') {
+    if (data.given === undefined) given = current.resolutionGiven || current.request;
+    else if (data.given === null || data.given === '') given = null;
+    else if (typeof data.given === 'string' && data.given.trim().length <= 60) given = data.given.trim();
+    else throw new ComplaintError('ما قُدِّم للعميلة غير صالح');
+  }
+  const updated = await prisma.complaint.update({ where: { id }, data: { resolution: data.resolution, resolutionGiven: given } });
+  return toRecord(updated);
+}
+
+// ---------------------------------------------------------------- product fixes
+
+export async function listProductFixes(): Promise<Record<string, string>> {
+  const rows = await prisma.complaintProductFix.findMany({ select: { productKey: true, fixedAt: true } });
+  return Object.fromEntries(rows.map((r) => [r.productKey, r.fixedAt.toISOString()]));
+}
+
+const PRODUCT_KEY = /^[ps]:[\w.\-\u0600-\u06FF]{1,80}$/i;
+
+export async function setProductFix(productKey: unknown, fixedBy: string, fixed: boolean) {
+  if (typeof productKey !== 'string' || !PRODUCT_KEY.test(productKey)) throw new ComplaintError('المنتج غير صالح');
+  if (!fixed) {
+    await prisma.complaintProductFix.deleteMany({ where: { productKey } });
+    return null;
+  }
+  const row = await prisma.complaintProductFix.upsert({
+    where: { productKey },
+    create: { productKey, fixedAt: new Date(), fixedBy },
+    update: { fixedAt: new Date(), fixedBy },
+  });
+  return row.fixedAt.toISOString();
 }

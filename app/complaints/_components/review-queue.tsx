@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import type { ComplaintRecord } from '@/app/lib/complaints/rules';
 import { displayPhone } from '../shared';
 import { creatorLabel } from './drawers';
-import { Attachments, btnGhost, btnOk, btnPrimary, CategoryPill, inputCls, muted, Num, SeverityBadge, Thumb } from './ui';
+import { Attachments, btnGhost, btnOk, btnPrimary, CategoryPill, inputCls, muted, Num, SeverityBadge, Tags, Thumb } from './ui';
 
 /**
  * One-at-a-time review of the new complaints (urgent first). The queue is
@@ -81,6 +81,7 @@ export function ReviewQueue({
               </div>
             )}
             <div className="whitespace-pre-wrap rounded-xl bg-[#F0E6D6] px-3.5 py-3 leading-[1.8]">{c.description}</div>
+            <Tags tags={c.tags} />
             <Attachments items={c.attachments} />
             <div className={cn('text-[13px]', muted)}>
               {c.request && <>طلب العميلة: <b className="text-[#2B2118]">{c.request}</b> · </>}

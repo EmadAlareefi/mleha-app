@@ -3,13 +3,20 @@
 import { useState } from 'react';
 import { ChevronLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { LEVEL_TEXT, categoryOf, levelOf, topOf, type ProductStat } from '@/app/lib/complaints/rules';
-import { AlertsStrip } from './overview';
+import { LEVEL_TEXT, ageInDays, categoryOf, levelOf, sizeHot, topOf, type ProductStat } from '@/app/lib/complaints/rules';
+import { AlertsStrip, complaintAlerts } from './overview';
 import { CategoryPill, EmptyBox, LevelTag, LevelTrack, muted, Num, proCard, Thumb, card } from './ui';
 
 type Filter = 'all' | 'over' | 'near';
 
-export function ProductsTab({ products, threshold, onOpen }: { products: ProductStat[]; threshold: number; onOpen: (key: string) => void }) {
+export function ProductsTab({ products, threshold, fixes, now, onOpen }: {
+  products: ProductStat[];
+  threshold: number;
+  /** productKey → ISO date it was marked fixed. */
+  fixes: Record<string, string>;
+  now: Date;
+  onOpen: (key: string) => void;
+}) {
   const [filter, setFilter] = useState<Filter>('all');
   const over = products.filter((p) => p.n >= threshold);
   const near = products.filter((p) => p.n >= threshold - 2 && p.n < threshold);
@@ -19,7 +26,7 @@ export function ProductsTab({ products, threshold, onOpen }: { products: Product
 
   return (
     <>
-      <AlertsStrip newItems={[]} over={over} onReview={() => {}} onOpenProduct={onOpen} />
+      <AlertsStrip items={complaintAlerts({ newItems: [], over, hotSize: null, onOpenProduct: onOpen })} />
       <div className={cn(proCard, 'mb-4')}>
         <div className="text-[19px] font-extrabold max-md:text-[17px]">شكاوى المنتجات</div>
         <div className={cn('mt-0.5 text-[13.5px]', muted)}>
@@ -59,6 +66,8 @@ export function ProductsTab({ products, threshold, onOpen }: { products: Product
           const l = levelOf(p.n, threshold);
           const tc = topOf(p.items.map((c) => c.category)) ?? 'other';
           const size = topOf(p.items.map((c) => c.size));
+          const hot = sizeHot(p.items);
+          const fixedAt = fixes[p.key];
           return (
             <button
               key={p.key}
@@ -75,6 +84,7 @@ export function ProductsTab({ products, threshold, onOpen }: { products: Product
               <span className="min-w-0 max-[1080px]:[grid-area:nm]">
                 <b className="line-clamp-2 font-bold">{p.name}</b>
                 {p.sku && <small className={cn('block text-[12.5px]', muted)}><Num>{p.sku}</Num></small>}
+                {fixedAt && <small className="block text-[12.5px] font-bold text-[#2F7D4F]">أُصلح منذ <Num>{ageInDays(fixedAt, now)}</Num> يومًا</small>}
               </span>
               <span className="max-[1080px]:[grid-area:br]">
                 <LevelTrack level={l} pct={(p.n / mx) * 100} markAt={((threshold - 1) / mx) * 100} />
@@ -86,7 +96,11 @@ export function ProductsTab({ products, threshold, onOpen }: { products: Product
               </span>
               <span className="max-[1080px]:[grid-area:cx]" title={categoryOf(tc).name}>
                 <CategoryPill category={tc} />
-                {size && <small className={cn('mt-0.5 block text-[13px]', muted)}>أكثر مقاس: <Num>{size}</Num></small>}
+                {hot ? (
+                  <small className="mt-0.5 block text-[13px] font-bold text-[#9A5B00]">⚠ مقاس <Num>{hot.size}</Num>: <Num>{hot.n}</Num> من <Num>{hot.total}</Num></small>
+                ) : (
+                  size && <small className={cn('mt-0.5 block text-[13px]', muted)}>أكثر مقاس: <Num>{size}</Num></small>
+                )}
               </span>
               <span className="max-[1080px]:justify-self-end max-[1080px]:[grid-area:tg]"><LevelTag level={l}>{LEVEL_TEXT[l]}</LevelTag></span>
               <ChevronLeft className={cn('size-5 max-[1080px]:hidden', muted)} />

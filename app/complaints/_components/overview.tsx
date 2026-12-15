@@ -1,12 +1,13 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import {
   categoryOf,
   countText,
   customerKeyOf,
   inWindow,
+  isSolved,
   lastDays,
   levelOf,
   percentChange,
@@ -17,40 +18,70 @@ import {
 import { fmtDayLabel, fmtGregorian } from '../shared';
 import { card, EmptyBox, LevelTag, LevelTrack, muted, Num, proCard, Thumb } from './ui';
 
-type AlertsProps = {
-  newItems: ComplaintRecord[];
-  over: ProductStat[];
-  onReview: () => void;
-  onOpenProduct: (key: string) => void;
+export type AlertItem = {
+  key: string;
+  tone: 'warn' | 'bad';
+  title: string;
+  body: ReactNode;
+  action: string;
+  onClick?: () => void;
 };
 
-export function AlertsStrip({ newItems, over, onReview, onOpenProduct }: AlertsProps) {
-  if (!newItems.length && !over.length) return null;
-  const urgent = newItems.filter((c) => c.severity === 'urgent').length;
-  const al = 'flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2.5 rounded-xl border px-3.5 py-1.5 text-start text-sm transition hover:brightness-[.97] max-md:flex-none max-md:text-[13px]';
+/** Warning strip above the KPIs (amber = needs you, red = over a limit). */
+export function AlertsStrip({ items }: { items: AlertItem[] }) {
+  if (!items.length) return null;
+  const al = 'flex min-h-11 min-w-0 flex-[1_1_300px] items-center justify-between gap-2.5 rounded-xl border px-3.5 py-1.5 text-start text-sm transition hover:brightness-[.97] max-md:flex-none max-md:text-[13px]';
   const em = 'flex-none whitespace-nowrap text-[13px] font-extrabold not-italic after:content-["_‹"]';
   return (
-    <div className="mb-3.5 flex gap-2.5 max-md:flex-col max-md:gap-2">
-      {newItems.length > 0 && (
-        <button type="button" className={cn(al, 'border-[#F0D49A] bg-[#FCEBCB]')} onClick={onReview}>
+    <div className="mb-3.5 flex flex-wrap gap-2.5 max-md:flex-col max-md:gap-2">
+      {items.map((a) => (
+        <button
+          key={a.key}
+          type="button"
+          className={cn(al, a.tone === 'bad' ? 'border-[#F1BDB9] bg-[#FBE3E1]' : 'border-[#F0D49A] bg-[#FCEBCB]', !a.onClick && 'cursor-default hover:brightness-100')}
+          onClick={a.onClick}
+        >
           <span>
-            <b className="me-1.5 text-[#9A5B00]">بانتظار مراجعتك</b> <Num>{newItems.length}</Num>
-            {urgent > 0 && <> · منها <Num>{urgent}</Num> عاجلة</>}
+            <b className={cn('me-1.5', a.tone === 'bad' ? 'text-[#B3261E]' : 'text-[#9A5B00]')}>{a.title}</b> {a.body}
           </span>
-          <em className={cn(em, 'text-[#9A5B00]')}>مراجعة</em>
+          {a.onClick && <em className={cn(em, a.tone === 'bad' ? 'text-[#B3261E]' : 'text-[#9A5B00]')}>{a.action}</em>}
         </button>
-      )}
-      {over.length > 0 && (
-        <button type="button" className={cn(al, 'border-[#F1BDB9] bg-[#FBE3E1]')} onClick={() => onOpenProduct(over[0].key)}>
-          <span>
-            <b className="me-1.5 text-[#B3261E]">تجاوز الحد</b> {over[0].name} · <Num>{over[0].n}</Num> مرات خلال 30 يومًا
-            {over.length > 1 && <> +<Num>{over.length - 1}</Num></>}
-          </span>
-          <em className={cn(em, 'text-[#B3261E]')}>عرض</em>
-        </button>
-      )}
+      ))}
     </div>
   );
+}
+
+/** The complaints tab alerts: waiting review, a product over the limit, one size dominating. */
+export function complaintAlerts(args: {
+  newItems: ComplaintRecord[];
+  over: ProductStat[];
+  hotSize: { product: ProductStat; size: string; n: number; total: number } | null;
+  onReview?: () => void;
+  onOpenProduct: (key: string) => void;
+}): AlertItem[] {
+  const out: AlertItem[] = [];
+  const urgent = args.newItems.filter((c) => c.severity === 'urgent').length;
+  if (args.newItems.length && args.onReview) {
+    out.push({
+      key: 'review', tone: 'warn', title: 'بانتظار مراجعتك', action: 'مراجعة', onClick: args.onReview,
+      body: <><Num>{args.newItems.length}</Num>{urgent > 0 && <> · منها <Num>{urgent}</Num> عاجلة</>}</>,
+    });
+  }
+  if (args.over.length) {
+    const o = args.over[0];
+    out.push({
+      key: 'over', tone: 'bad', title: 'تجاوز الحد', action: 'عرض', onClick: () => args.onOpenProduct(o.key),
+      body: <>{o.name} · <Num>{o.n}</Num> مرات خلال 30 يومًا{args.over.length > 1 && <> +<Num>{args.over.length - 1}</Num></>}</>,
+    });
+  }
+  if (args.hotSize) {
+    const h = args.hotSize;
+    out.push({
+      key: 'size', tone: 'warn', title: 'تركّز في مقاس', action: 'عرض', onClick: () => args.onOpenProduct(h.product.key),
+      body: <>{h.product.name} · المقاس <Num>{h.size}</Num> · <Num>{h.n}</Num> من <Num>{h.total}</Num> شكاوى</>,
+    });
+  }
+  return out;
 }
 
 export function Kpis({ list, now }: { list: ComplaintRecord[]; now: Date }) {
@@ -84,6 +115,9 @@ export function Kpis({ list, now }: { list: ComplaintRecord[]; now: Date }) {
             {p > 0 ? '▲' : p < 0 ? '▼' : '■'} <Num>{Math.abs(p)}%</Num> عن الـ30 يومًا السابقة
           </span>
         )}
+        <span className={cn('mt-1 block text-[13px]', muted)}>
+          <Num>{cur.filter(isSolved).length}</Num> حُلّت · <Num>{cur.filter((c) => !isSolved(c)).length}</Num> مفتوحة
+        </span>
       </div>
       <div className={kpi}>
         <small className={small}>بانتظار المراجعة</small>
@@ -253,16 +287,29 @@ export function TopProducts({
   );
 }
 
-/** Smoothed line of complaints per day, newest on the left (RTL). */
-export function Trend({ list, now }: { list: ComplaintRecord[]; now: Date }) {
+/** Smoothed line of events per day, newest on the left (RTL). */
+export function Trend({
+  dates,
+  now,
+  title = 'اتجاه الشكاوى',
+  unit = (n: number) => (n === 1 ? 'شكوى' : 'شكاوى'),
+  count = countText,
+}: {
+  /** ISO times of the events. */
+  dates: string[];
+  now: Date;
+  title?: string;
+  unit?: (n: number) => string;
+  count?: (n: number) => string;
+}) {
   const [n, setN] = useState<7 | 30>(30);
   const [hover, setHover] = useState<number | null>(null);
   const plotRef = useRef<HTMLDivElement>(null);
 
   const data = useMemo(() => {
     const by = new Map<string, number>();
-    for (const c of list) {
-      const d = riyadhDay(c.complaintDate);
+    for (const iso of dates) {
+      const d = riyadhDay(iso);
       by.set(d, (by.get(d) ?? 0) + 1);
     }
     const days = lastDays(n, now);
@@ -289,7 +336,7 @@ export function Trend({ list, now }: { list: ComplaintRecord[]; now: Date }) {
     }
     const area = `${line} L${pts[pts.length - 1].x},${BASE} L${pts[0].x},${BASE} Z`;
     return { days, pts, line, area, tot, dl: percentChange(tot, ptot), W, H, last: pts[0] };
-  }, [list, now, n]);
+  }, [dates, now, n]);
 
   const onMove = (clientX: number) => {
     const r = plotRef.current?.getBoundingClientRect();
@@ -306,7 +353,7 @@ export function Trend({ list, now }: { list: ComplaintRecord[]; now: Date }) {
   return (
     <div className={cn(proCard, 'mb-4 px-[26px] pb-5 pt-[22px] max-[900px]:p-[18px]')}>
       <div className="mb-[18px] flex flex-wrap items-center justify-between gap-3.5">
-        <div className={cn('text-[13px] font-extrabold tracking-[.6px]', muted)}>اتجاه الشكاوى</div>
+        <div className={cn('text-[13px] font-extrabold tracking-[.6px]', muted)}>{title}</div>
         <div className="relative grid w-[260px] max-w-full grid-cols-2 rounded-full bg-[#EEE8DC] p-[3px] shadow-[inset_0_1px_2px_rgba(80,55,20,.12)] max-md:w-full">
           <i
             className="absolute inset-y-[3px] start-[3px] w-[calc((100%-6px)/2)] rounded-full bg-white shadow-[0_1px_2px_rgba(60,40,10,.14),0_4px_12px_rgba(60,40,10,.1)] transition-transform duration-[450ms] [transition-timing-function:cubic-bezier(.22,.9,.28,1)]"
@@ -328,7 +375,7 @@ export function Trend({ list, now }: { list: ComplaintRecord[]; now: Date }) {
         <div className="flex flex-col gap-2.5">
           <div className="flex flex-wrap items-baseline gap-2">
             <b className="text-[46px] font-extrabold leading-none tracking-[-2px] max-[900px]:text-[38px]"><Num>{data.tot}</Num></b>
-            <small className={cn('text-sm font-bold', muted)}>{data.tot === 1 ? 'شكوى' : 'شكاوى'}</small>
+            <small className={cn('text-sm font-bold', muted)}>{unit(data.tot)}</small>
             {data.dl !== null && (
               <span
                 className={cn(
@@ -380,7 +427,7 @@ export function Trend({ list, now }: { list: ComplaintRecord[]; now: Date }) {
                   dir="rtl"
                 >
                   {fmtGregorian(`${hp.d}T12:00:00Z`)}
-                  <b className="block text-[13.5px] text-[#2B2118]">{countText(hp.v)}</b>
+                  <b className="block text-[13.5px] text-[#2B2118]">{count(hp.v)}</b>
                 </div>
               </>
             )}

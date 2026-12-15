@@ -3,7 +3,7 @@
 import type { ReactNode } from 'react';
 import { FileText, Package } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { categoryOf, type ComplaintAttachment, type Level } from '@/app/lib/complaints/rules';
+import { RESOLUTIONS, categoryOf, isResolution, type ComplaintAttachment, type Level } from '@/app/lib/complaints/rules';
 import { severityLabel } from '../shared';
 
 /** Numbers stay left-to-right inside Arabic text. */
@@ -28,13 +28,66 @@ export function SeverityBadge({ severity }: { severity: string }) {
   return <span className={cn(badgeBase, tone)}>{severityLabel(severity)}</span>;
 }
 
-export function StatusBadge({ isNew, count, short }: { isNew: boolean; count?: number; short?: boolean }) {
-  return isNew ? (
-    <span className={cn(badgeBase, 'bg-[#FCEBCB] text-[#9A5B00]')}>
-      جديدة{count ? <> · <Num>{count}</Num></> : null}
+export const TONE = {
+  new: 'bg-[#FCEBCB] text-[#9A5B00]',
+  proc: 'bg-[#E4EDF8] text-[#2B5A8A]',
+  waiting: 'bg-[#EDE8F8] text-[#5B4A8C]',
+  solved: 'bg-[#E3F3E9] text-[#2F7D4F]',
+  low: 'bg-[#EFE9DF] text-[#7A6B5C]',
+  observed: 'bg-[#E3F0EF] text-[#256663]',
+  confirmed: 'bg-[#F0E6D6] text-[#6F5636]',
+} as const;
+
+export function Badge({ tone, children }: { tone: keyof typeof TONE; children: ReactNode }) {
+  return <span className={cn(badgeBase, TONE[tone])}>{children}</span>;
+}
+
+/** One complaint: جديدة, then قيد المعالجة / بانتظار العميلة / تم الحل. */
+export function StatusBadge({ c }: { c: { status: string; resolution: string | null } }) {
+  if (c.status === 'new') return <Badge tone="new">جديدة</Badge>;
+  const r = isResolution(c.resolution) ? c.resolution : 'proc';
+  return <Badge tone={r}>{RESOLUTIONS[r]}</Badge>;
+}
+
+/** A customer's complaints: new count, else open (reviewed, unsolved) count, else solved. */
+export function GroupStatusBadge({ newCount, openCount }: { newCount: number; openCount: number }) {
+  if (newCount) return <Badge tone="new">جديدة · <Num>{newCount}</Num></Badge>;
+  if (openCount) return <Badge tone="proc">قيد المعالجة · <Num>{openCount}</Num></Badge>;
+  return <Badge tone="solved">تم الحل</Badge>;
+}
+
+export function Tag({ children, count }: { children: ReactNode; count?: number }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F0E6D6] px-[11px] py-[3px] text-[12.5px] font-bold text-[#6F5636]">
+      # {children}
+      {count !== undefined && <b className="font-bold opacity-65"><Num>{count}</Num></b>}
     </span>
-  ) : (
-    <span className={cn(badgeBase, 'bg-[#E3F3E9] text-[#2F7D4F]')}>{short ? 'راجعتها' : 'تمت المراجعة'}</span>
+  );
+}
+
+export function Tags({ tags }: { tags: string[] }) {
+  if (!tags.length) return null;
+  return (
+    <div className="mt-2.5 flex flex-wrap gap-1.5">
+      {tags.map((t) => <Tag key={t}>{t}</Tag>)}
+    </div>
+  );
+}
+
+/** Selectable pill (filters, resolution pickers). */
+export function Chip({ on, onClick, children, dark }: { on: boolean; onClick: () => void; children: ReactNode; dark?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={on}
+      className={cn(
+        'inline-flex min-h-9 flex-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-sm font-semibold',
+        on ? (dark ? 'border-[#2B2118] bg-[#2B2118] text-white' : 'border-[#8A6D47] bg-[#8A6D47] text-white') : 'border-[#E7DCCB] bg-white'
+      )}
+    >
+      {children}
+    </button>
   );
 }
 

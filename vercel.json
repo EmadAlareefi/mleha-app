@@ -56,6 +56,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/complaints/shipments/detect",
+      "schedule": "20 * * * *"
+    },
+    {
       "path": "/api/shipping-info/worker",
       "schedule": "*/15 * * * *"
     }

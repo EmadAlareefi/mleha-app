@@ -2741,6 +2741,12 @@ model Complaint {
   reviewedBy      String?
   reviewedAt      DateTime?
   reviewNote      String?   @db.Text
+  // Free-form tags Maleha extracts from the complaint text.
+  tags            String[]  @default([])
+  // After review: proc (قيد المعالجة) | waiting (بانتظار العميلة) | solved (تم الحل)
+  resolution      String?
+  // When solved: what the customer was given (استبدال، استرجاع، ...)
+  resolutionGiven String?
   complaintDate   DateTime  @default(now())
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
@@ -2766,4 +2772,77 @@ model ComplaintProductAlert {
   sentAt     DateTime @default(now())
 
   @@index([productKey, sentAt])
+}
+
+// The date a product was changed or fixed, to compare complaints before and after.
+model ComplaintProductFix {
+  // Salla product id key ("p:123") or SKU key ("s:ABC"), as productKeyOf.
+  productKey String   @id
+  fixedAt    DateTime
+  fixedBy    String?
+  createdAt  DateTime @default(now())
+}
+
+// A delivery problem on an outgoing shipment (/complaints → الشحن). Found by
+// the detector from SMSA scans / AJEX tracking, or reported by staff/Maleha.
+// One row per shipment; the claim with the carrier is tracked on it.
+model ShipmentIssue {
+  id                String                @id @default(cuid())
+  trackingNumber    String                @unique
+  // smsa | ajex | other
+  carrier           String
+  orderId           String?
+  orderNumber       String?
+  customerName      String?
+  customerPhone     String?
+  destinationCity   String?
+  sentAt            DateTime?
+  // delay | lost | damage | notrecv | wrong | failed | rts | refuse | rude | cod
+  type              String
+  // Why the detector flagged it (Arabic), null for reported-only issues.
+  rule              String?
+  autoDetected      Boolean               @default(false)
+  sources           String[]              @default([])
+  detectedAt        DateTime              @default(now())
+  lastEventAt       DateTime?
+  // new | filed | waiting | replied | paid | rejected
+  claimStatus       String                @default("new")
+  claimTicket       String?
+  claimAmount       Decimal?              @db.Decimal(10, 2)
+  claimCompensation Decimal?              @db.Decimal(10, 2)
+  claimReply        String?               @db.Text
+  claimNote         String?               @db.Text
+  claimFiledAt      DateTime?
+  claimRepliedAt    DateTime?
+  dismissed         Boolean               @default(false)
+  updatedBy         String?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  reports           ShipmentIssueReport[]
+
+  @@index([detectedAt])
+  @@index([orderNumber])
+  @@index([claimStatus])
+}
+
+// A staff (or Maleha) report about a shipment problem.
+model ShipmentIssueReport {
+  id          String        @id @default(cuid())
+  issueId     String
+  issue       ShipmentIssue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  externalId  String?       @unique
+  reportedBy  String?
+  text        String        @db.Text
+  attachments Json?
+  createdBy   String
+  createdAt   DateTime      @default(now())
+
+  @@index([issueId])
+}
+
+// Outgoing shipments whose carrier leg is over (delivered/returned/cancelled):
+// the shipment-problem detector skips them on later runs.
+model ShipmentWatchDone {
+  trackingNumber String   @id
+  doneAt         DateTime @default(now())
 }
