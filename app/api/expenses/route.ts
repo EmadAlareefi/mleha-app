@@ -190,8 +190,8 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// API-key integration: create only. Always pending, always createdBy "maleha";
-// approval, edits and deletes stay behind the staff session on /api/expenses/[id].
+// API-key integration: create. Always pending, always createdBy "maleha"; the key may
+// then approve/reject via PATCH /api/expenses/[id]; edits and deletes stay staff-only.
 async function createFromApiKey(request: NextRequest) {
   try {
     let body: unknown;

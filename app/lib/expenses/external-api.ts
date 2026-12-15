@@ -73,3 +73,20 @@ export function parseExternalExpense(body: unknown) {
     externalId,
   };
 }
+
+/** Statuses the API-key integration may set on PATCH /api/expenses/[id]. */
+export const EXTERNAL_STATUSES = ['approved', 'rejected'] as const;
+
+/**
+ * Validates a PATCH body from the API-key integration: `{ "status": "approved" | "rejected" }`
+ * and nothing else. Title, amount and other edits stay staff-only.
+ */
+export function parseExternalStatusUpdate(body: unknown) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ExpenseError('الطلب يجب أن يكون JSON object', 400);
+  const b = body as Record<string, unknown>;
+  const extra = Object.keys(b).filter((key) => key !== 'status');
+  if (extra.length) throw new ExpenseError(`مفتاح API يسمح بتغيير status فقط؛ حقول غير مسموحة: ${extra.slice(0, 5).join(', ')}`, 400);
+  const status = typeof b.status === 'string' ? b.status.trim().toLowerCase() : '';
+  if (!(EXTERNAL_STATUSES as readonly string[]).includes(status)) throw new ExpenseError(`status يجب أن يكون: ${EXTERNAL_STATUSES.join(' أو ')}`, 400);
+  return { status: status as (typeof EXTERNAL_STATUSES)[number] };
+}

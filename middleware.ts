@@ -83,13 +83,18 @@ const PUBLIC_PATHS = [
 // expiring HMAC signature. Admin invoice pages remain session-protected.
 const PUBLIC_PATTERNS: RegExp[] = [];
 
-// Expenses integration: GET/POST on exactly /api/expenses with a bearer key skips
-// the session check; the route verifies EXPENSES_API_KEY itself (wrong key → 401).
-// /api/expenses/[id] (approve / edit / delete) still needs a staff session.
-const isExpenseApiKeyRequest = (req: { method: string; nextUrl: { pathname: string }; headers: Headers }) =>
-  req.nextUrl.pathname.replace(/\/$/, '') === '/api/expenses' &&
-  (req.method === 'GET' || req.method === 'POST') &&
-  /^bearer(\s|$)/i.test(req.headers.get('authorization') || '');
+// Expenses integration: GET/POST on exactly /api/expenses, and PATCH on
+// /api/expenses/[id] (status approved/rejected only), with a bearer key skip the
+// session check; the routes verify EXPENSES_API_KEY themselves (wrong key → 401).
+// Edits other than status, and DELETE, still need a staff session.
+const EXPENSE_SUBROUTES = new Set(['ad-connections', 'documents', 'process-subscriptions', 'subscriptions', 'sync-invoices']);
+const isExpenseApiKeyRequest = (req: { method: string; nextUrl: { pathname: string }; headers: Headers }) => {
+  if (!/^bearer(\s|$)/i.test(req.headers.get('authorization') || '')) return false;
+  const path = req.nextUrl.pathname.replace(/\/$/, '');
+  if (path === '/api/expenses') return req.method === 'GET' || req.method === 'POST';
+  const id = /^\/api\/expenses\/([^/]+)$/.exec(path)?.[1];
+  return req.method === 'PATCH' && !!id && !EXPENSE_SUBROUTES.has(id);
+};
 
 const isPublicPath = (pathname: string) =>
   PUBLIC_PATHS.some(

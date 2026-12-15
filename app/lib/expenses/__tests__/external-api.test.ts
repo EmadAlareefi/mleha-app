@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expenseApiKeyAuth } from '../auth';
-import { parseDateRange, parseExternalExpense } from '../external-api';
+import { parseDateRange, parseExternalExpense, parseExternalStatusUpdate } from '../external-api';
 
 const req = (authorization?: string) => new Request('https://example.test/api/expenses', authorization ? { headers: { authorization } } : {});
 
@@ -38,4 +38,13 @@ test('external expense body: validated, status fields ignored, externalId trimme
   assert.throws(() => parseExternalExpense({ title: 'x', amount: 5, category: 'other', externalId: 7 }), /externalId/);
   assert.throws(() => parseExternalExpense({ title: 'x', amount: 5, category: 'other', currency: 'riyal' }), /العملة/);
   assert.throws(() => parseExternalExpense([]), /JSON/);
+});
+
+test('external status update: only approved/rejected, nothing but status', () => {
+  assert.deepEqual(parseExternalStatusUpdate({ status: 'approved' }), { status: 'approved' });
+  assert.deepEqual(parseExternalStatusUpdate({ status: ' Rejected ' }), { status: 'rejected' });
+  assert.throws(() => parseExternalStatusUpdate({ status: 'pending' }), /status/);
+  assert.throws(() => parseExternalStatusUpdate({}), /status/);
+  assert.throws(() => parseExternalStatusUpdate({ status: 'approved', amount: 1 }), /amount/);
+  assert.throws(() => parseExternalStatusUpdate([]), /JSON/);
 });

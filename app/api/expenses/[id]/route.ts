@@ -3,6 +3,8 @@ import { prisma } from '@/lib/prisma';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { hasServiceAccess } from '@/app/lib/service-access';
+import { EXPENSES_API_CREATOR, errorResponse, expenseApiKeyAuth } from '@/app/lib/expenses/auth';
+import { parseExternalStatusUpdate } from '@/app/lib/expenses/external-api';
 
 // GET /api/expenses/[id] - Get a single expense
 export async function GET(
@@ -52,6 +54,9 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const keyAuth = expenseApiKeyAuth(request);
+  if (keyAuth === 'invalid') return NextResponse.json({ error: 'مفتاح API غير صالح' }, { status: 401 });
+  if (keyAuth === 'valid') return updateStatusFromApiKey(request, (await context.params).id);
   try {
     const { id } = await context.params;
     const session = await getServerSession(authOptions);
@@ -136,6 +141,28 @@ export async function PATCH(
       { error: 'فشل في تحديث المصروف' },
       { status: 500 }
     );
+  }
+}
+
+// API-key integration: status only (approved / rejected), recorded as approvedBy "maleha".
+async function updateStatusFromApiKey(request: NextRequest, id: string) {
+  try {
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'الطلب يجب أن يكون JSON صالحاً' }, { status: 400 });
+    }
+    const { status } = parseExternalStatusUpdate(body);
+    const existing = await prisma.expense.findUnique({ where: { id }, select: { id: true } });
+    if (!existing) return NextResponse.json({ error: 'المصروف غير موجود' }, { status: 404 });
+    const expense = await prisma.expense.update({
+      where: { id },
+      data: { status, approvedBy: EXPENSES_API_CREATOR, approvedAt: new Date() },
+    });
+    return NextResponse.json(expense);
+  } catch (error) {
+    return errorResponse(error);
   }
 }
 
