@@ -2,17 +2,31 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isInternationalOrder } from '../order-country';
 
-test('customer fallback trusts country_code over a city typed as the country', () => {
-  assert.equal(isInternationalOrder({ customer: { country: 'الخرج', country_code: 'SA' } }), false);
+// Shape of a real Salla order: `shipping.address` is where it goes,
+// `shipping.pickup_address` is the store's own address.
+const sallaOrder = (deliveryCountry: string, mobileCode = '+966', customerCountry = 'SA') => ({
+  customer: { mobile_code: mobileCode, country_code: customerCountry },
+  shipping: {
+    address: { country: deliveryCountry === 'SA' ? 'السعودية' : 'الكويت', country_code: deliveryCountry },
+    pickup_address: { country: 'السعودية' },
+  },
 });
 
-test('customer fallback with a foreign country_code is international', () => {
-  assert.equal(isInternationalOrder({ customer: { country: 'Dubai', country_code: 'AE' } }), true);
+test('delivered inside Saudi Arabia is domestic', () => {
+  assert.equal(isInternationalOrder(sallaOrder('SA')), false);
 });
 
-test('customer fallback without a code still reads the country name', () => {
-  assert.equal(isInternationalOrder({ customer: { country: 'السعودية' } }), false);
-  assert.equal(isInternationalOrder({ customer: { country: 'Kuwait' } }), true);
+test('delivered abroad is international, even though the store pickup address is Saudi', () => {
+  assert.equal(isInternationalOrder(sallaOrder('KW')), true);
+});
+
+test('a foreign phone number does not make a Saudi delivery international', () => {
+  assert.equal(isInternationalOrder(sallaOrder('SA', '+46', 'SE')), false);
+  assert.equal(isInternationalOrder(sallaOrder('SA', '+973', 'BH')), false);
+});
+
+test('the customer profile country is ignored', () => {
+  assert.equal(isInternationalOrder({ customer: { country: 'Dubai', country_code: 'AE' } }), false);
 });
 
 test('shipping address wins over the customer profile', () => {

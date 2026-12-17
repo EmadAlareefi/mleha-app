@@ -91,28 +91,18 @@ export const isInternationalOrder = (order: any): boolean => {
 
   const addressCandidates: string[] = [
     ...collectCountryCandidates(order.shipping_address),
-    ...collectCountryCandidates(order.shipping?.pickup_address),
+    // The delivery address. Not `shipping.pickup_address`: that is the store's own
+    // (Saudi) address, which made every order look domestic.
+    ...collectCountryCandidates(order.shipping?.address),
     ...collectCountryCandidates(order.shipping),
     ...collectCountryCandidates(order.billing_address),
   ];
 
-  // The customer profile's free-text country is often a city ("الخرج") while
-  // its country_code is reliable, so the code alone decides when present.
-  const fallbackCandidates: string[] = [];
-  if (order.customer && typeof order.customer === 'object') {
-    const code = normalizeCountryString(order.customer.country_code);
-    if (code) {
-      fallbackCandidates.push(code);
-    } else {
-      fallbackCandidates.push(
-        order.customer.country,
-        order.customer.country_en,
-        order.customer.country_ar,
-      );
-    }
-  }
-
-  const candidateValues = addressCandidates.length > 0 ? addressCandidates : fallbackCandidates;
+  // No delivery address means no destination to judge, so the order counts as
+  // domestic. The customer profile is deliberately not consulted: Salla fills
+  // its country from the phone's dial code, and a customer with a foreign
+  // number who orders to Saudi Arabia may still return or exchange.
+  const candidateValues = addressCandidates;
 
   for (const candidate of candidateValues) {
     if (!candidate) {

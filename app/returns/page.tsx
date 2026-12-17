@@ -85,7 +85,15 @@ const orderNumberFromPaste = (value: string) => {
   return runs.reduce((best, run) => (run.length > best.length ? run : best), '');
 };
 
-const validMobile = (value: string) => /^05\d{8}$/.test(value) || /^(?:\+|00)?9665\d{8}$/.test(value);
+/**
+ * Saudi mobiles (05…, 9665…, +9665…, 009665…) or any other number with its
+ * country code (+971…, 00971…): customers with a foreign number may order to
+ * Saudi Arabia. The server matches whatever is typed against the order.
+ */
+const validMobile = (value: string) =>
+  /^05\d{8}$/.test(value) ||
+  /^(?:\+|00)?9665\d{8}$/.test(value) ||
+  (/^(?:\+|00)[1-9]\d{7,14}$/.test(value) && !/^(?:\+|00)966/.test(value));
 
 /** Order-level screens (40/41 and the waiting states), from the order's stage. */
 function blockedForStage(stage: CustomerStage, status: unknown, prepStarted = false): Blocked {
@@ -313,7 +321,7 @@ export default function ReturnsPage() {
     const normalizedMobile = toLatinDigits(mobile).replace(/[^\d+]/g, '');
     const errors: { order?: string; mobile?: string } = {};
     if (!normalizedOrder) errors.order = 'رقم الطلب مطلوب. ستجدينه في رسالة تأكيد الطلب.';
-    if (!validMobile(normalizedMobile)) errors.mobile = 'أدخلي رقم جوال صحيحًا مكوّنًا من 10 أرقام.';
+    if (!validMobile(normalizedMobile)) errors.mobile = 'أدخلي رقم جوال صحيحًا: 05XXXXXXXX، أو الرقم الدولي مع رمز الدولة مثل +9715XXXXXXXX.';
     setSearchErrors(errors);
     if (errors.order || errors.mobile) return;
 
@@ -662,15 +670,19 @@ export default function ReturnsPage() {
             id="rf-mobile"
             className={`inp ${searchErrors.mobile ? 'err' : ''}`}
             type="tel"
-            inputMode="numeric"
+            inputMode="tel"
             autoComplete="tel"
             placeholder="05XXXXXXXX"
-            maxLength={14}
+            maxLength={18}
             value={mobile}
             disabled={searching}
             onChange={(event) => setMobile(toLatinDigits(event.target.value).replace(/[^\d+]/g, ''))}
           />
-          {searchErrors.mobile && <div className="err-t">{searchErrors.mobile}</div>}
+          {searchErrors.mobile ? (
+            <div className="err-t">{searchErrors.mobile}</div>
+          ) : (
+            <div className="help-t">الرقم المستخدم عند الشراء. إن كان رقمك غير سعودي فاكتبيه مع رمز الدولة، مثل +9715XXXXXXXX.</div>
+          )}
           <button type="submit" className="btn" style={{ marginTop: 16 }} disabled={searching}>
             {searching ? (
               <>
