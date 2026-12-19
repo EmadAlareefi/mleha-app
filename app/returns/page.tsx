@@ -494,7 +494,7 @@ export default function ReturnsPage() {
             orderItemId: view.piece.orderItemId,
             unitIndex: view.piece.unitIndex,
             type: state.type,
-            ribbonRemoved: false,
+            ribbonRemoved: state.ribbonRemoved,
           })),
           exchange: money.hasExchange
             ? {

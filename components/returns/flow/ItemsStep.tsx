@@ -5,7 +5,7 @@ import { CUSTOMER_REASONS } from '@/lib/returns/reasons';
 import type { PieceType } from '@/lib/returns/pieces';
 import { AltSheet } from './AltSheet';
 import { SkuPicker, skuName } from './SkuPicker';
-import { ActionBar, Eyebrow, formatMoney, ProdRow, Thumb } from './ui';
+import { ActionBar, Eyebrow, formatMoney, ProdRow, Thumb, useReturnsShell } from './ui';
 import { buildBarCalc, itemOptionValueIds, type ExchangeHow, type Money, type OrderItem, type PieceState, type PieceView } from './model';
 
 const TYPE_LABEL: Record<PieceType, string> = { exchange: 'استبدال', return: 'استرجاع' };
@@ -20,6 +20,7 @@ export function effectiveHow(state: PieceState | undefined, replacementAllowed: 
 function pieceMissing(state: PieceState, replacementAllowed: boolean): string {
   if (!state.reason) return 'اختاري السبب';
   if (state.reason === 'other' && !state.other.trim()) return 'اكتبي السبب';
+  if (state.ribbonRemoved === undefined) return 'أجيبي عن سؤال شريط الحماية';
   if (state.type === 'exchange') {
     const how = effectiveHow(state, replacementAllowed);
     if (how === 'alt' && !state.alt) return 'اختاري الفستان البديل';
@@ -70,6 +71,7 @@ export function ItemsStep({
   onSubmit,
   onBack,
 }: ItemsStepProps) {
+  const { openHelp } = useReturnsShell();
   const [altFor, setAltFor] = useState<string | null>(null);
   const eligibleViews = views.filter((view) => view.piece.allowedTypes.length > 0);
   const multi = views.length > 1;
@@ -81,6 +83,7 @@ export function ItemsStep({
   }, [eligibleViews.length]);
 
   const selected = views.filter((view) => states[view.key]?.selected && view.piece.allowedTypes.length > 0);
+  const usable = selected.filter((view) => states[view.key]?.ribbonRemoved !== true);
   const calc = buildBarCalc(money);
   const due = calc.pay > 0;
   const needsMethod = due && paymentMethods.length > 1;
@@ -89,10 +92,11 @@ export function ItemsStep({
   let missing = '';
   if (!selected.length) missing = 'حددي قطعة للمتابعة';
   else {
-    for (const view of selected) {
+    for (const view of usable) {
       missing = pieceMissing(states[view.key], replacementAllowed);
       if (missing) break;
     }
+    if (!missing && !usable.length) missing = 'لا توجد قطع مؤهلة للمتابعة';
     if (!missing && feeError) missing = 'تعذر حساب الرسوم';
     if (!missing && needsMethod && !paymentMethod) missing = PAY_METHOD;
   }
@@ -155,6 +159,11 @@ export function ItemsStep({
             <b>لم يتم إرسال الطلب</b>
             <p>{error}</p>
           </div>
+        )}
+        {selected.length > 0 && !usable.length && (
+          <button type="button" className="btn ghost" onClick={openHelp}>
+            التواصل مع خدمة العملاء
+          </button>
         )}
         <div className="center">
           <button type="button" className="link" onClick={onBack}>
@@ -297,7 +306,22 @@ function PieceCard({
         />
       )}
 
-      {type === 'exchange' && (
+      <label className="f">هل تم إزالة شريط الحماية؟</label>
+      <div className="yn" role="radiogroup" aria-label="هل تم إزالة شريط الحماية؟">
+        <button type="button" role="radio" aria-checked={state.ribbonRemoved === false} className={state.ribbonRemoved === false ? 'on' : ''} onClick={() => onChange({ ribbonRemoved: false })}>
+          لا، لم أزله
+        </button>
+        <button type="button" role="radio" aria-checked={state.ribbonRemoved === true} className={state.ribbonRemoved === true ? 'on' : ''} onClick={() => onChange({ ribbonRemoved: true })}>
+          نعم، أزلته
+        </button>
+      </div>
+      {state.ribbonRemoved === true ? (
+        <div className="note warn">لا يُقبل الاستبدال أو الاسترجاع بعد إزالة شريط الحماية، لذلك لن تُضاف هذه القطعة للطلب.</div>
+      ) : (
+        <div className="note">لا يُقبل الاستبدال أو الاسترجاع في حال إزالة شريط الحماية.</div>
+      )}
+
+      {type === 'exchange' && state.ribbonRemoved !== true && (
         <>
           {replacementAllowed && (
             <>
