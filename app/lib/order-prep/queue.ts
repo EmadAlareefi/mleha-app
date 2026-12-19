@@ -71,7 +71,7 @@ export type QueueContext = {
   testCoupons?: string[];
 };
 
-async function loadQueueContext(): Promise<QueueContext> {
+export async function loadQueueContext(): Promise<QueueContext> {
   const nowMs = Date.now();
   const [settings, promoIds, violators, priority, testCoupons] = await Promise.all([
     getPrepSettings(),
@@ -119,6 +119,8 @@ function eligibleWhere(ctx: QueueContext): Prisma.Sql {
       WHERE rr."merchantId" = s."merchantId" AND rr."exchangeOrderId" = s."orderId" AND rr."exchangeMode" = 'order'
         AND (rr."exchangeOrderHoldActive" = true OR rr."exchangePaymentStatus" IN ('creating', 'pending', 'expiring'))
     )
+    AND NOT EXISTS (SELECT 1 FROM "ExchangeReservation" e WHERE e."merchantId"=s."merchantId" AND e."orderId"=s."orderId"
+      AND e.state IN ('picking','printed','issue','restock'))
     AND NOT EXISTS (SELECT 1 FROM "OrderPrepAssignment" a WHERE a."merchantId" = s."merchantId" AND a."orderId" = s."orderId")
     AND NOT EXISTS (SELECT 1 FROM "SallaShipment" sh WHERE sh."merchantId" = s."merchantId" AND sh."orderId" = s."orderId")
     AND NOT EXISTS (
@@ -212,7 +214,7 @@ async function expireLeases(tx: Tx, ctx: QueueContext) {
   }
 }
 
-async function buildOrderForClaim(tx: Tx, orderId: string, ctx: QueueContext) {
+export async function buildOrderForClaim(tx: Tx, orderId: string, ctx: Pick<QueueContext, 'promoIds'>) {
   const order = await tx.sallaOrder.findUnique({
     where: { merchantId_orderId: { merchantId: MERCHANT_ID, orderId } },
     select: {
@@ -248,6 +250,11 @@ async function buildOrderForClaim(tx: Tx, orderId: string, ctx: QueueContext) {
     highPriority: Boolean(highPriority),
     promoProductIds: new Set(ctx.promoIds),
   });
+  const shelf = await tx.exchangeReservation.findUnique({ where: { merchantId_orderId: { merchantId: MERCHANT_ID, orderId } } });
+  if (shelf && ['stored', 'ready', 'collected'].includes(shelf.state)) {
+    prep.shelfNumber = shelf.number;
+    prep.items = prep.items.map(item => ({ ...item, location: 'رف الاستبدال', locationNote: shelf.number }));
+  }
   return { order, prep };
 }
 
@@ -275,6 +282,20 @@ async function createClaim(
       leaseExpiresAt: leaseUntil(ctx),
     },
   });
+}
+
+// Called while holding the prep lock, after the package has been labelled.
+// Keep the current order on screen and replace only a prefetched ordinary order.
+export async function handOffShelfOrder(tx: Tx, ctx: QueueContext, user: PrepUser, orderId: string) {
+  if (!(await isOrderFree(tx, ctx, orderId))) return;
+  const held = await tx.orderPrepAssignment.findMany({
+    where: { merchantId: MERCHANT_ID, userId: user.id, status: { in: ACTIVE_STATUSES } },
+  });
+  const next = held.find(row => row.status === 'assigned');
+  if (next && (next.orderData as { prep?: PrepOrder } | null)?.prep?.highPriority) return;
+  const slot = held.some(row => row.status === 'preparing') ? 'assigned' : 'preparing';
+  const created = await createClaim(tx, user, orderId, slot, ctx);
+  if (created && next && slot === 'assigned') await tx.orderPrepAssignment.delete({ where: { id: next.id } });
 }
 
 type PreferredSlot = { orderId: string; slot: PrepSlotStatus };
@@ -514,6 +535,8 @@ export async function completeAssignment(
     }
 
     const now = new Date(ctx.nowMs);
+    const shelf = await tx.exchangeReservation.findUnique({ where: { merchantId_orderId: { merchantId: MERCHANT_ID, orderId: row.orderId } } });
+    if (shelf && !['pending', 'closed', 'collected'].includes(shelf.state)) return conflict('يجب استلام الحجز من رف الاستبدال أولاً');
     const isInternational = detectInternationalOrder(row.orderData).isInternational;
     const targetStatusId = resolveOrderPrepSallaStatusId('completed', isInternational)!;
     const shortages = input.shortages ?? [];

@@ -2856,3 +2856,22 @@ model JourneyInvoicePdf {
   @@id([merchantId, orderId, expiresAt])
   @@index([expiresAt])
 }
+
+model ExchangeReservation {
+  merchantId String
+  orderId String
+  requestId String
+  number String
+  state String @default("pending")
+  owner String?
+  employee String?
+  items Json @default("[]")
+  checks Json @default("{}")
+  history Json @default("[]")
+  reservedAt DateTime?
+  collectedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@id([merchantId, orderId])
+  @@index([merchantId, state, createdAt])
+}

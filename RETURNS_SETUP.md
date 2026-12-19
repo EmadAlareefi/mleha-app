@@ -494,3 +494,14 @@ Optional enhancements you can add:
 ## Expense automation fixtures
 
 Expense automation uses synthetic, in-memory fixtures in `app/lib/expenses/__tests__/` for provider invoice responses, subscription schedules, and transaction behavior. They contain no customer identifiers or credentials and do not contact Prisma databases or external carriers/providers. Run `npm run test:expenses`; deployment and manual verification are described in `EXPENSE_AUTOMATION_SETUP.md`.
+
+## Exchange shelf (رف الاستبدال)
+
+Apply `prisma/migrations/202612190001_exchange_shelf/migration.sql` once before deploying the prep queue changes. Regenerate Prisma Client. The hold reconciliation job and the prep screen backfill paid and fully credited replacements whose mirrored Salla status matches the reservation hold. The queue lock and merchant/order primary key prevent duplicate claims.
+
+- On the amber prep screen, scan the replacement pieces and check sizes. Print the replacement order ticket, attach it, place the package on رف الاستبدال and scan the ticket to confirm. A print retry is safe. No stock adjustment or shipping update is made.
+- After release, the green pickup screen requires the order ticket before normal item checks. Orders released before reservation begins use normal picking. An active picker finishes labelling and gets the released package in their prep slots when eligible.
+- In the live prep dashboard, expand حجوزات الاستبدال. If a device disconnects, reopen prep under the same account. For reassignment, locate all scanned pieces and hand them over before selecting إعادة الإسناد. For a missing package, resolve its physical location before reopening or closing the reservation. Only close after returning pieces to stock.
+- Cancelled reservations create restocking work. Return only the pieces actually set aside, using the original locations shown, and confirm.
+
+Scanner test fixtures in `app/lib/order-prep/__tests__/shelf.test.ts` use a shared SKU across two sizes and a synthetic order number with a leading zero.
