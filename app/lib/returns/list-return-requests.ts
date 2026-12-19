@@ -1,3 +1,4 @@
+import { printableReturnLabel } from './salla-label';
 import { isQueueTab, QUEUE_TABS, queueWhere } from '@/app/lib/returns/stage-filters';
 import { deriveStage } from '@/lib/returns/workflow';
 import { NextRequest, NextResponse } from 'next/server';
@@ -261,6 +262,9 @@ export async function listReturnRequests(request: NextRequest): Promise<NextResp
       const override = overrideByOrder.get(statusKey);
       return {
         ...request,
+        returnLabelUrl: request.returnLabelUrl
+          ? printableReturnLabel(request.returnLabelUrl, request.merchantId, request.id)
+          : null,
         // The raw carrier response can embed the label itself; send only what the page uses.
         smsaResponse: slimCarrierResponse(request.smsaResponse),
         items: (request.items ?? []).map((item) => ({ ...item, hasDamageImage: imageItemIds.has(item.id) })),

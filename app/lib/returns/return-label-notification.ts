@@ -1,3 +1,4 @@
+import { printableReturnLabel } from './salla-label';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/app/lib/env';
 import { log } from '@/app/lib/logger';
@@ -379,7 +380,7 @@ export async function maybeNotifyReturnLabelCreated(
       customerName: returnRequest.customerName,
       orderNumber: returnRequest.orderNumber,
       orderId: returnRequest.orderId,
-      labelUrl,
+      labelUrl: printableReturnLabel(labelUrl, merchantId, returnRequest.id),
     });
 
     let response: unknown;
