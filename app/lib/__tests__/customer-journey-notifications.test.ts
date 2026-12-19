@@ -280,3 +280,41 @@ test('rendered invoice adds continuation pages for every product chunk', async (
   // Three item-table pages (5 + 10 + 1), followed by the declaration page.
   assert.equal(pdf.getPageCount(), 4);
 });
+
+test('only fresh invoice upload failures receive up to two retries', async () => {
+  const { shouldRetryInvoice } = await import('../customer-journey-notifications');
+  const row = { step: 'order_received', createdAt: new Date(), attemptCount: 0 };
+  const media = 'Code: 131053 Error: Media upload error';
+  assert.equal(shouldRetryInvoice(row, media), true);
+  assert.equal(shouldRetryInvoice({ ...row, attemptCount: 1 }, media), true);
+  assert.equal(shouldRetryInvoice({ ...row, attemptCount: 2 }, media), false);
+  assert.equal(shouldRetryInvoice({ ...row, step: 'shipped' }, media), false);
+  assert.equal(shouldRetryInvoice({ ...row, createdAt: new Date(0) }, media), false);
+  assert.equal(shouldRetryInvoice(row, 'Code: 131026'), false);
+});
+
+test('duplicate and late Zoko events cannot schedule another retry or undo a receipt', async () => {
+  const { reconcileCustomerJourneyDelivery } = await import('../customer-journey-notifications');
+  const row = { status: 'accepted', step: 'order_received', createdAt: new Date(), attemptCount: 0 };
+  const findUnique = async () => row;
+  const updateMany = async ({ where, data }: {
+    where: { status: string | { in: string[] } }; data: { status: string };
+  }) => {
+    const allowed = typeof where.status === 'string' ? [where.status] : where.status.in;
+    if (!allowed.includes(row.status)) return { count: 0 };
+    row.status = data.status;
+    return { count: 1 };
+  };
+  const db = { findUnique, updateMany } as unknown as Parameters<typeof reconcileCustomerJourneyDelivery>[1];
+  const update = (deliveryStatus: string) => reconcileCustomerJourneyDelivery({
+    providerMessageId: 'mock-id', deliveryStatus, failureReason: 'Code: 131053 Error: Media upload error',
+  }, db);
+  assert.equal((await update('failed')).count, 1);
+  assert.equal(row.status, 'retrying');
+  assert.equal((await update('failed')).count, 0);
+  assert.equal((await update('sent')).count, 0);
+  await update('seen');
+  await update('delivered');
+  await update('failed');
+  assert.equal(row.status, 'read');
+});

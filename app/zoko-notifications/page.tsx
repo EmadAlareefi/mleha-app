@@ -1,3 +1,4 @@
+import { revalidatePath } from 'next/cache';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { getServerSession } from 'next-auth';
@@ -32,6 +33,21 @@ import { JourneyLines, type CustomerJourneyLine } from './JourneyLines';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export const fetchCache = 'force-no-store';
+
+async function retryFailedInvoice(id: string, providerMessageId: string) {
+  'use server';
+  const session = await getServerSession(authOptions);
+  const user = session?.user as { role?: string; roles?: string[] } | undefined;
+  if (user?.role !== 'admin' && !user?.roles?.includes('admin')) throw new Error('Forbidden');
+  await prisma.customerJourneyNotification.updateMany({
+    where: {
+      id, providerMessageId, step: 'order_received', status: 'failed',
+      lastError: { contains: '131053' }, deliveredAt: null, readAt: null,
+    },
+    data: { status: 'retrying', nextAttemptAt: new Date(), attemptCount: { increment: 1 } },
+  });
+  revalidatePath('/zoko-notifications');
+}
 
 const DAY_MS = 24 * 60 * 60_000;
 const ISSUE_STATUSES = ['failed', 'retrying', 'waiting_for_data'] as const;
@@ -577,6 +593,12 @@ export default async function ZokoNotificationsPage({ searchParams }: { searchPa
                         {row.readAt && <p className="mt-1 text-green-700">قُرئت: {formatDate(row.readAt)}</p>}
                       </TableCell>
                       <TableCell className="max-w-80">
+                        {row.status === 'failed' && row.step === 'order_received' && row.providerMessageId &&
+                          row.lastError?.includes('131053') && (
+                            <form action={retryFailedInvoice.bind(null, row.id, row.providerMessageId)}>
+                              <Button type="submit" variant="outline" size="sm">إعادة إرسال الفاتورة</Button>
+                            </form>
+                          )}
                         {problem ? (
                           <div className="flex items-start gap-2 text-sm text-rose-700">
                             <AlertTriangle className="mt-0.5 size-4 shrink-0" />

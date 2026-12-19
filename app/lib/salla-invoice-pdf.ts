@@ -437,7 +437,7 @@ async function loadLogo(): Promise<Uint8Array | null> {
 async function fetchImage(pdf: PDFDocument, url: string): Promise<PDFImage | null> {
   if (!url || !/^https?:\/\//.test(url)) return null;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
     if (!res.ok) return null;
     const buf = new Uint8Array(await res.arrayBuffer());
     // Detect PNG (\x89PNG) vs JPEG (\xFF\xD8).

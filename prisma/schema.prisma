@@ -2846,3 +2846,13 @@ model ShipmentWatchDone {
   trackingNumber String   @id
   doneAt         DateTime @default(now())
 }
+
+model JourneyInvoicePdf {
+  merchantId String
+  orderId    String
+  expiresAt  DateTime
+  pdf        Bytes
+
+  @@id([merchantId, orderId, expiresAt])
+  @@index([expiresAt])
+}
