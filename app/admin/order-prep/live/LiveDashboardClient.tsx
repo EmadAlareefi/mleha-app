@@ -1,4 +1,5 @@
 'use client';
+import { ShelfBoard } from '@/app/order-prep/_components/Shelf';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -489,6 +490,7 @@ export default function LiveDashboardClient({ scope = 'full' }: { scope?: LiveSc
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col gap-4 p-4 xl:px-6">
+        <ShelfBoard />
         {view === 'live' && (
           <>
             <PipelineHero

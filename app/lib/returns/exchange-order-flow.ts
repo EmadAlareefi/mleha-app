@@ -1088,6 +1088,10 @@ export interface HoldReconcileReport {
  * changed by hand in Salla is never overwritten).
  */
 export async function reconcileExchangeHolds(deps: ExchangeFlowDeps = productionExchangeDeps): Promise<HoldReconcileReport> {
+  if (deps === productionExchangeDeps) {
+    const { reconcileShelf } = await import('../order-prep/shelf');
+    await reconcileShelf().catch(error => log.error('Exchange shelf sync failed', { error: String(error) }));
+  }
   const report: HoldReconcileReport = { released: 0, reheld: 0, errors: 0 };
   const held = await deps.db.returnRequest.findMany({
     where: {

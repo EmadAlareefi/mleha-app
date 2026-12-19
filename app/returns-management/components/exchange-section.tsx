@@ -1,4 +1,5 @@
 'use client';
+import { ShelfBoard } from '@/app/order-prep/_components/Shelf';
 
 import Image from 'next/image';
 import { Check, CircleDashed, ExternalLink, Loader2, PackagePlus, Send, Ticket, TicketX, X } from 'lucide-react';
@@ -73,6 +74,7 @@ export function ExchangeSection({ request, actions }: { request: ReturnRequest; 
 
     return (
       <section aria-labelledby="replacement-title" className="space-y-3 rounded-xl border border-emerald-200 bg-card p-3 sm:p-4">
+        <ShelfBoard requestId={request.id} orderId={request.exchangeOrderId ?? undefined} />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 id="replacement-title" className="flex items-center gap-2 font-semibold">
             الطلب البديل

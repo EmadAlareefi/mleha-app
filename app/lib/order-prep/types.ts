@@ -25,6 +25,7 @@ export type PrepItem = {
 };
 
 export type PrepOrder = {
+  shelfNumber?: string;
   orderId: string;
   orderNumber: string;
   /** ISO instant the order was placed (UTC). */

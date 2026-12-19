@@ -164,7 +164,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: false, error: 'غير مصرح لك' }, { status: 401 });
   }
 
-  if (!hasServiceAccess(session, ['order-prep', 'order-shipping', 'warehouse'])) {
+  if (!hasServiceAccess(session, ['order-prep', 'order-shipping', 'warehouse', 'admin-order-prep'])) {
     return NextResponse.json(
       { success: false, error: 'لا تملك صلاحية طباعة أرقام الطلبات' },
       { status: 403 }

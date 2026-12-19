@@ -1,4 +1,5 @@
 'use client';
+import { ShelfGate } from '@/app/order-prep/_components/Shelf';
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { AlertTriangle, Camera, Check, Loader2, PackageOpen, X } from 'lucide-react';
@@ -59,6 +60,7 @@ export default function PrepApp({
   const [cameraSupported, setCameraSupported] = useState(false);
   useEffect(() => setCameraSupported(isCameraScanSupported()), []);
 
+  const [shelfBlocked, setShelfBlocked] = useState(false);
   const view = state.current;
   const progress = view ? state.progress[view.assignmentId] : undefined;
   const checkable = view ? needsItemChecks(view) : false;
@@ -134,7 +136,7 @@ export default function PrepApp({
     }
   }, []);
 
-  const scanner = useBarcodeScanner({ onScan, keyboard: state.phase === 'packing' });
+  const scanner = useBarcodeScanner({ onScan, keyboard: !shelfBlocked && state.phase === 'packing' });
 
   const handleDone = useCallback(() => {
     if (!view || doneArming) return;
@@ -242,7 +244,7 @@ export default function PrepApp({
   const singleScanned = Boolean(singleItem && allScanned);
   const doneBlockedByChecks = checkable && !allChecked;
   const doneBlockedByScan = scanRequired && !allScanned && !override;
-  const doneDisabled = !view || doneArming || doneBlockedByChecks || doneBlockedByScan || view.order.items.length === 0;
+  const doneDisabled = shelfBlocked || !view || doneArming || doneBlockedByChecks || doneBlockedByScan || view.order.items.length === 0;
   const doneLabel = !view
     ? 'تم التجهيز'
     : doneBlockedByChecks
@@ -258,6 +260,13 @@ export default function PrepApp({
 
   return (
     <div className="flex min-h-dvh flex-col bg-background">
+      <ShelfGate
+        view={view}
+        block={setShelfBlocked}
+        refresh={runtime.sendHeartbeat}
+        claim={(packing || state.phase === 'empty') && !view?.order.highPriority && !progress &&
+          !problemOpen && !confirm && !scanner.active && !state.undo && !state.queue.length}
+      />
       <TopBar
         current={packing ? view : null}
         stats={state.stats}
