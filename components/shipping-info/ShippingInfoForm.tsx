@@ -37,6 +37,7 @@ const TEXT = {
     intro: (order: string) =>
       `لشحن طلبك الدولي رقم ${order} نحتاج الاسم الثلاثي والعنوان كاملًا كما سيظهر على بوليصة الشحن. يرجى كتابتها بدقة.`,
     nameSection: 'الاسم الثلاثي للمستلم',
+    nameHint: 'يرجى كتابة الاسم الثلاثي للمستلم كما هو مسجّل لدى شركة الاتصالات لرقم الجوال الوارد في الطلب.',
     firstName: 'الاسم الأول',
     middleName: 'اسم الأب',
     lastName: 'اسم العائلة',
@@ -69,6 +70,7 @@ const TEXT = {
     intro: (order: string) =>
       `To ship your international order #${order} we need the recipient's full name (3 parts) and complete address, exactly as they should appear on the shipping label.`,
     nameSection: "Recipient's full name",
+    nameHint: 'Please enter the recipient’s full name as registered with the mobile carrier for the phone number on the order.',
     firstName: 'First name',
     middleName: "Father's / middle name",
     lastName: 'Last name',
@@ -244,6 +246,7 @@ export function ShippingInfoForm(props: {
 
             <section className="space-y-3 rounded-2xl bg-white p-5 shadow-sm">
               <h2 className="font-semibold text-neutral-900">{t.nameSection}</h2>
+              <p className="text-sm leading-6 text-neutral-700">{t.nameHint}</p>
               <p className="text-xs text-neutral-500">{t.latinHint}</p>
               {field('firstName', t.firstName, { autoComplete: 'given-name' })}
               {field('middleName', t.middleName, { autoComplete: 'additional-name' })}
