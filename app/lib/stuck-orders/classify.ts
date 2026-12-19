@@ -392,24 +392,25 @@ export function classifyOrder(s: OrderSnapshot, { nowMs, thresholdMs }: Classify
   };
 }
 
-const CLOSED_RETURN = new Set(['completed', 'rejected', 'cancelled']);
+export const CLOSED_RETURN_STATUSES = ['completed', 'rejected', 'cancelled'] as const;
 
 export function classifyReturn(r: ReturnSnapshot, { nowMs, thresholdMs }: ClassifyOptions): Diagnosis {
-  const needsAttention = r.processingStatus === 'needs_attention';
-  const received = Boolean(r.receivedAt) || r.status === 'delivered' || r.status === 'completed';
+  const closed = r.processingStatus === 'done' || CLOSED_RETURN_STATUSES.some((status) => status === r.status);
+  const received = Boolean(r.receivedAt) || r.status === 'delivered';
   const base = { held: null, lastActor: null, actions: [] as ActionTarget[] };
-  if (!received || (CLOSED_RETURN.has(r.status) && !needsAttention)) {
+  if (closed || !received) {
     return {
       ...base,
       stuck: false,
       category: null,
-      stage: CLOSED_RETURN.has(r.status) ? 'done' : 'requested',
+      stage: closed ? 'done' : 'requested',
       sinceAt: null,
       ageMs: null,
       severity: 'ok',
-      reason: CLOSED_RETURN.has(r.status) ? 'لا مشكلة — المرتجع مكتمل' : 'المرتجع لم يصل للمستودع بعد',
+      reason: closed ? 'لا مشكلة — المرتجع مغلق' : 'المرتجع لم يصل للمستودع بعد',
     };
   }
+  const needsAttention = r.processingStatus === 'needs_attention';
   const sinceAt = needsAttention ? latest(r.processedAt, r.receivedAt) ?? r.updatedAt : r.receivedAt ?? r.updatedAt;
   const sinceMs = ms(sinceAt);
   const ageMs = sinceMs === null ? null : Math.max(0, nowMs - sinceMs);

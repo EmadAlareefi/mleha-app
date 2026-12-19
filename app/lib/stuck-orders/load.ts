@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { MERCHANT_ID } from '@/app/lib/shipping/tasks';
 import { findOrderIdByCode } from '@/app/lib/shipping/station';
-import { buildJourney, classifyOrder, classifyReturn, reachedStages, type ClassifyOptions } from './classify';
+import { buildJourney, classifyOrder, classifyReturn, CLOSED_RETURN_STATUSES, reachedStages, type ClassifyOptions } from './classify';
 import type {
   CategorySummary,
   JourneyStaff,
@@ -313,11 +313,9 @@ export async function loadStuckInputs(nowMs = Date.now()): Promise<StuckInputs> 
       where: {
         merchantId: MERCHANT_ID,
         createdAt: { gte: since },
-        OR: [
-          { receivedAt: { not: null }, status: { notIn: ['completed', 'rejected', 'cancelled'] } },
-          { status: 'delivered' },
-          { processingStatus: 'needs_attention' },
-        ],
+        status: { notIn: [...CLOSED_RETURN_STATUSES] },
+        processingStatus: { not: 'done' },
+        OR: [{ receivedAt: { not: null } }, { status: 'delivered' }],
       },
       select: returnSelect,
     }),

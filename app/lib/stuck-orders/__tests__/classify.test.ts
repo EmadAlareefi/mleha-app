@@ -207,7 +207,15 @@ test('returns: received and unprocessed is stuck; completed is not', () => {
   assert.equal(stuck.category, 'return_unprocessed');
   assert.equal(stuck.stuck, true);
   assert.equal(classifyReturn({ ...base, status: 'completed', processingStatus: 'done' }, opts).stuck, false);
-  assert.equal(classifyReturn({ ...base, status: 'completed', processingStatus: 'needs_attention', processedAt: ago(30) }, opts).stuck, true);
+  const flagged = { ...base, processingStatus: 'needs_attention', processedAt: ago(30) };
+  assert.equal(classifyReturn(flagged, opts).stuck, true);
+  for (const status of ['completed', 'cancelled', 'rejected']) {
+    const result = classifyReturn({ ...flagged, status }, opts);
+    assert.equal(result.stuck, false);
+    assert.equal(result.stage, 'done');
+    assert.equal(result.category, null);
+  }
+  assert.equal(classifyReturn({ ...base, processingStatus: 'done' }, opts).stage, 'done');
 });
 
 test('reachedStages and journey ordering', () => {
