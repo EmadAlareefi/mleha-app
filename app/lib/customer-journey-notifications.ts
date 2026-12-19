@@ -529,6 +529,10 @@ async function sendClaimedNotification(row: any) {
       orderId: row.orderId,
       data,
     });
+    if (row.step === 'order_received') {
+      const { prepareJourneyInvoice } = await import('./journey-invoice');
+      await prepareJourneyInvoice(row.merchantId, row.orderId, String(args[0]));
+    }
     let response: unknown;
     if (row.messageType === 'richTemplate') {
       response = await sendWhatsAppRichTemplate({
@@ -560,6 +564,7 @@ async function sendClaimedNotification(row: any) {
         data: data as unknown as Prisma.InputJsonValue,
         status: 'accepted',
         providerMessageId: messageId,
+        failedAt: null,
         acceptedAt: new Date(),
         nextAttemptAt: null,
         lastError: null,
@@ -608,6 +613,7 @@ export async function processDueCustomerJourneyNotifications(limit = 50) {
       lastError: 'Worker lease expired before completion',
     },
   });
+  await prisma.journeyInvoicePdf.deleteMany({ where: { expiresAt: { lt: now } } });
   const candidates = await prisma.customerJourneyNotification.findMany({
     where: {
       status: { in: ['pending', 'waiting_for_data', 'retrying'] },
@@ -622,6 +628,7 @@ export async function processDueCustomerJourneyNotifications(limit = 50) {
     const claimed = await prisma.customerJourneyNotification.updateMany({
       where: {
         id: candidate.id,
+        updatedAt: candidate.updatedAt,
         status: { in: ['pending', 'waiting_for_data', 'retrying'] },
       },
       data: { status: 'processing' },
@@ -634,32 +641,63 @@ export async function processDueCustomerJourneyNotifications(limit = 50) {
 
 export async function reconcileCustomerJourneyDelivery(input: {
   providerMessageId: string;
+  failureReason?: unknown;
   deliveryStatus?: string | null;
   occurredAt?: Date | null;
-}) {
+}, notifications = prisma.customerJourneyNotification) {
   const status = text(input.deliveryStatus).toLowerCase();
   if (!input.providerMessageId || !status) return { count: 0 };
   const occurredAt = input.occurredAt ?? new Date();
-  const data: Prisma.CustomerJourneyNotificationUpdateManyMutationInput = {};
-  if (status === 'read') {
-    data.status = 'read';
-    data.readAt = occurredAt;
-    data.deliveredAt = occurredAt;
-  } else if (status === 'delivered') {
-    data.status = 'delivered';
-    data.deliveredAt = occurredAt;
-  } else if (status === 'sent' || status === 'accepted') {
-    data.status = 'accepted';
-    data.acceptedAt = occurredAt;
-  } else if (['failed', 'undelivered', 'rejected', 'expired'].includes(status)) {
-    data.status = 'failed';
-    data.failedAt = occurredAt;
-    data.lastError = `Zoko delivery ${status}`;
-  } else {
-    return { count: 0 };
+  const where = { providerMessageId: input.providerMessageId };
+  if (['read', 'seen', 'delivered'].includes(status)) {
+    const read = status !== 'delivered';
+    return notifications.updateMany({
+      where: { ...where, status: { in: ['accepted', 'failed', 'retrying', ...(read ? ['delivered'] : [])] } },
+      data: {
+        status: read ? 'read' : 'delivered', deliveredAt: occurredAt,
+        ...(read && { readAt: occurredAt }), failedAt: null, nextAttemptAt: null, lastError: null,
+      },
+    });
   }
-  return prisma.customerJourneyNotification.updateMany({
-    where: { providerMessageId: input.providerMessageId },
-    data,
+  // A late sent event must never undo a failure, retry, or receipt.
+  if (!['failed', 'undelivered', 'rejected', 'expired'].includes(status)) return { count: 0 };
+  const row = await notifications.findUnique({
+    where, select: { status: true, step: true, attemptCount: true, createdAt: true },
   });
+  if (row?.status !== 'accepted') return { count: 0 };
+  const reason = await getZokoFailure(input.providerMessageId, input.failureReason);
+  const retry = shouldRetryInvoice(row, reason);
+  return notifications.updateMany({
+    where: { ...where, status: 'accepted' },
+    data: {
+      status: retry ? 'retrying' : 'failed',
+      lastError: reason || `Zoko delivery ${status}`,
+      failedAt: occurredAt,
+      nextAttemptAt: retry ? new Date(Date.now() + 5 * 60_000) : null,
+      ...(retry && { attemptCount: { increment: 1 } }),
+    },
+  });
+}
+
+export function shouldRetryInvoice(
+  row: { step: string; attemptCount: number; createdAt: Date },
+  reason: string,
+) {
+  return row.step === 'order_received' && row.attemptCount < 2 &&
+    Date.now() - row.createdAt.getTime() < 24 * 60 * 60_000 && /\b131053\b/.test(reason);
+}
+
+async function getZokoFailure(id: string, fallback?: unknown) {
+  let reason = fallback;
+  if (!reason && env.ZOKO_API_KEY) {
+    try {
+      const response = await fetch(`${env.ZOKO_BASE_URL}/v2/message/${encodeURIComponent(id)}`, {
+        headers: { apikey: env.ZOKO_API_KEY }, cache: 'no-store', signal: AbortSignal.timeout(5000),
+      });
+      if (response.ok) reason = (await response.json()).failureReason;
+    } catch {
+      log.warn('Unable to retrieve Zoko delivery failure details');
+    }
+  }
+  return typeof reason === 'string' ? reason.replace(/https?:\/\/\S+/gi, '[link]').slice(0, 300) : '';
 }

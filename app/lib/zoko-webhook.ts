@@ -261,6 +261,7 @@ async function persistDelivery(event: NormalizedZokoDeliveryEvent) {
   await reconcileCustomerJourneyDelivery({
     providerMessageId: event.messageId,
     deliveryStatus: event.deliveryStatus,
+    failureReason: event.payload.failureReason,
     occurredAt: timestamp,
   });
 
@@ -351,6 +352,7 @@ async function persistMessage(event: NormalizedZokoMessageEvent) {
   await reconcileCustomerJourneyDelivery({
     providerMessageId: event.messageId,
     deliveryStatus: event.deliveryStatus,
+    failureReason: event.payload.failureReason,
     occurredAt: timestamp,
   });
 }

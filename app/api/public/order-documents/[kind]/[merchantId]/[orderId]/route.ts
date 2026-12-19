@@ -6,18 +6,11 @@ import {
 } from '@/app/lib/customer-document-links';
 import { getAjexLabelPdf } from '@/app/lib/ajex-api';
 import { log } from '@/app/lib/logger';
-import { withOrderShipTo } from '@/app/lib/local-shipping/order-shipping-snapshot';
+import { renderJourneyInvoice } from '@/app/lib/journey-invoice';
 import { isSallaLabel, pickupCode, stampPickupCode } from '@/app/lib/returns/salla-label';
-import { getSallaOrderShipments, getSallaOrder, getSallaOrderInvoices } from '@/app/lib/salla-api';
+import { getSallaOrderShipments } from '@/app/lib/salla-api';
 import { prisma } from '@/lib/prisma';
 import { isAjexReturnRequest } from '@/lib/returns/return-provider';
-import {
-  buildInvoiceData,
-  generateSallaInvoicePdf,
-  invoiceTotalMatchesOrder,
-  selectCustomerSalesInvoice,
-} from '@/app/lib/salla-invoice-pdf';
-
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
@@ -118,26 +111,21 @@ export async function GET(
   }
 
   try {
-    const liveOrder = await getSallaOrder(merchantId, orderId);
-    if (!liveOrder) return NextResponse.json({ error: 'Order not found' }, { status: 404 });
-    const order = await withOrderShipTo(merchantId, liveOrder);
-    const invoices = await getSallaOrderInvoices(merchantId, orderId);
-    const officialInvoice = selectCustomerSalesInvoice(invoices, order.id);
-    const data = buildInvoiceData(order, officialInvoice);
-    if (!invoiceTotalMatchesOrder(data, order)) {
-      log.error('Refused to render unreconciled customer invoice', {
-        merchantId,
-        orderId,
-        expectedTotal: order.amounts?.total?.amount,
-        renderedTotal: data.total,
-      });
-      return NextResponse.json({ error: 'Invoice totals do not reconcile' }, { status: 409 });
+    const stored = await prisma.journeyInvoicePdf.findUnique({
+      where: { merchantId_orderId_expiresAt: { merchantId, orderId, expiresAt: new Date(expiresAt * 1000) } },
+      select: { pdf: true },
+    });
+    // Links issued before PDF storage was introduced remain valid until expiry.
+    const invoice = stored ? { status: 200 as const, pdf: stored.pdf } : await renderJourneyInvoice(merchantId, orderId);
+    if (invoice.status !== 200) {
+      return NextResponse.json({ error: invoice.error }, { status: invoice.status });
     }
-    const pdf = await generateSallaInvoicePdf(data);
+    const pdf = invoice.pdf;
     return new NextResponse(new Uint8Array(pdf), {
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': `inline; filename="invoice-${data.invoiceNumber}.pdf"`,
+        'Content-Length': String(pdf.byteLength),
+        'Content-Disposition': `inline; filename="invoice-${orderId}.pdf"`,
         'Cache-Control': 'private, no-store, max-age=0',
         'X-Content-Type-Options': 'nosniff',
       },
