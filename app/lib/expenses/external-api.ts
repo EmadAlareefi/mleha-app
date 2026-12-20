@@ -70,23 +70,43 @@ export function parseExternalExpense(body: unknown) {
     category,
     expenseDate,
     notes: optionalText('notes'),
+    senderName: parseSenderName(b.senderName) ?? undefined,
     externalId,
   };
+}
+
+const SENDER_NAME_MAX = 200;
+
+/** `senderName`: trimmed text up to 200 chars; null / "" clear it; undefined when absent. */
+export function parseSenderName(value: unknown): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string') throw new ExpenseError('senderName يجب أن يكون نصاً', 400);
+  const trimmed = value.trim();
+  if (trimmed.length > SENDER_NAME_MAX) throw new ExpenseError(`senderName أطول من ${SENDER_NAME_MAX} حرف`, 400);
+  return trimmed || null;
 }
 
 /** Statuses the API-key integration may set on PATCH /api/expenses/[id]. */
 export const EXTERNAL_STATUSES = ['approved', 'rejected'] as const;
 
+const EXTERNAL_PATCH_FIELDS = ['status', 'senderName'];
+
 /**
- * Validates a PATCH body from the API-key integration: `{ "status": "approved" | "rejected" }`
- * and nothing else. Title, amount and other edits stay staff-only.
+ * Validates a PATCH body from the API-key integration: `status` ("approved" | "rejected")
+ * and/or `senderName`, nothing else. Title, amount and other edits stay staff-only.
  */
 export function parseExternalStatusUpdate(body: unknown) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ExpenseError('الطلب يجب أن يكون JSON object', 400);
   const b = body as Record<string, unknown>;
-  const extra = Object.keys(b).filter((key) => key !== 'status');
-  if (extra.length) throw new ExpenseError(`مفتاح API يسمح بتغيير status فقط؛ حقول غير مسموحة: ${extra.slice(0, 5).join(', ')}`, 400);
-  const status = typeof b.status === 'string' ? b.status.trim().toLowerCase() : '';
-  if (!(EXTERNAL_STATUSES as readonly string[]).includes(status)) throw new ExpenseError(`status يجب أن يكون: ${EXTERNAL_STATUSES.join(' أو ')}`, 400);
-  return { status: status as (typeof EXTERNAL_STATUSES)[number] };
+  const extra = Object.keys(b).filter((key) => !EXTERNAL_PATCH_FIELDS.includes(key));
+  if (extra.length) throw new ExpenseError(`مفتاح API يسمح بتغيير status وsenderName فقط؛ حقول غير مسموحة: ${extra.slice(0, 5).join(', ')}`, 400);
+  const result: { status?: (typeof EXTERNAL_STATUSES)[number]; senderName?: string | null } = {};
+  if ('status' in b || !('senderName' in b)) {
+    const status = typeof b.status === 'string' ? b.status.trim().toLowerCase() : '';
+    if (!(EXTERNAL_STATUSES as readonly string[]).includes(status)) throw new ExpenseError(`status يجب أن يكون: ${EXTERNAL_STATUSES.join(' أو ')}`, 400);
+    result.status = status as (typeof EXTERNAL_STATUSES)[number];
+  }
+  if ('senderName' in b) result.senderName = parseSenderName(b.senderName);
+  return result;
 }

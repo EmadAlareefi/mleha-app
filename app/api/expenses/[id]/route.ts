@@ -4,7 +4,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { hasServiceAccess } from '@/app/lib/service-access';
 import { EXPENSES_API_CREATOR, errorResponse, expenseApiKeyAuth } from '@/app/lib/expenses/auth';
-import { parseExternalStatusUpdate } from '@/app/lib/expenses/external-api';
+import { parseExternalStatusUpdate, parseSenderName } from '@/app/lib/expenses/external-api';
+import { ExpenseError } from '@/app/lib/expenses/domain';
 
 // GET /api/expenses/[id] - Get a single expense
 export async function GET(
@@ -86,6 +87,13 @@ export async function PATCH(
       notes,
       status,
     } = body;
+    let senderName: string | null | undefined;
+    try {
+      senderName = parseSenderName(body.senderName);
+    } catch (error) {
+      if (error instanceof ExpenseError) return errorResponse(error);
+      throw error;
+    }
 
     // Check if expense exists
     const existingExpense = await prisma.expense.findUnique({
@@ -118,6 +126,7 @@ export async function PATCH(
       updatedData.expenseDate = new Date(expenseDate);
     if (attachments !== undefined) updatedData.attachments = attachments;
     if (notes !== undefined) updatedData.notes = notes;
+    if (senderName !== undefined) updatedData.senderName = senderName;
     if (status !== undefined) {
       updatedData.status = status;
       if (status === 'approved' || status === 'rejected') {
@@ -144,7 +153,7 @@ export async function PATCH(
   }
 }
 
-// API-key integration: status only (approved / rejected), recorded as approvedBy "maleha".
+// API-key integration: status (approved / rejected, recorded as approvedBy "maleha") and/or senderName.
 async function updateStatusFromApiKey(request: NextRequest, id: string) {
   try {
     let body: unknown;
@@ -153,12 +162,15 @@ async function updateStatusFromApiKey(request: NextRequest, id: string) {
     } catch {
       return NextResponse.json({ error: 'الطلب يجب أن يكون JSON صالحاً' }, { status: 400 });
     }
-    const { status } = parseExternalStatusUpdate(body);
+    const { status, senderName } = parseExternalStatusUpdate(body);
     const existing = await prisma.expense.findUnique({ where: { id }, select: { id: true } });
     if (!existing) return NextResponse.json({ error: 'المصروف غير موجود' }, { status: 404 });
     const expense = await prisma.expense.update({
       where: { id },
-      data: { status, approvedBy: EXPENSES_API_CREATOR, approvedAt: new Date() },
+      data: {
+        ...(status ? { status, approvedBy: EXPENSES_API_CREATOR, approvedAt: new Date() } : {}),
+        ...(senderName !== undefined ? { senderName } : {}),
+      },
     });
     return NextResponse.json(expense);
   } catch (error) {

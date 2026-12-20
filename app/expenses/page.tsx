@@ -33,6 +33,7 @@ type Expense = {
   createdBy: string;
   createdAt: string;
   notes?: string;
+  senderName?: string | null;
 };
 
 type ExpenseSummary = {
@@ -49,6 +50,7 @@ type ExpenseFormData = {
   category: string;
   expenseDate: string;
   notes: string;
+  senderName: string;
 };
 
 const EXPENSE_CATEGORIES = [
@@ -93,6 +95,7 @@ export default function ExpensesPage() {
     category: 'other',
     expenseDate: new Date().toISOString().split('T')[0],
     notes: '',
+    senderName: '',
   });
   const [formData, setFormData] = useState<ExpenseFormData>(getInitialFormData);
   const resetForm = () => setFormData(getInitialFormData());
@@ -125,6 +128,7 @@ export default function ExpensesPage() {
         ? new Date(expense.expenseDate).toISOString().split('T')[0]
         : new Date().toISOString().split('T')[0],
       notes: expense.notes || '',
+      senderName: expense.senderName || '',
     });
   };
 
@@ -177,6 +181,8 @@ export default function ExpensesPage() {
       category: formData.category,
       expenseDate: formData.expenseDate,
       notes: formData.notes || undefined,
+      // Editing: send null so clearing the field clears it.
+      senderName: formData.senderName.trim() || (editingExpense ? null : undefined),
     };
 
     const endpoint = editingExpense
@@ -281,6 +287,7 @@ export default function ExpensesPage() {
       المبلغ: Number(expense.amount).toFixed(2),
       العملة: expense.currency,
       الحالة: getStatusLabel(expense.status),
+      المرسل: expense.senderName || '',
       'تم الإنشاء بواسطة': expense.createdBy,
       'تاريخ الإنشاء': new Date(expense.createdAt).toLocaleString('ar-SA'),
       الملاحظات: expense.notes || '',
@@ -483,6 +490,17 @@ export default function ExpensesPage() {
                 />
               </Field>
 
+              <Field>
+                <FieldLabel>المرسل</FieldLabel>
+                <Input
+                  value={formData.senderName}
+                  maxLength={200}
+                  onChange={(e) =>
+                    setFormData({ ...formData, senderName: e.target.value })
+                  }
+                />
+              </Field>
+
               <Field className="md:col-span-2">
                 <FieldLabel>ملاحظات</FieldLabel>
                 <Textarea
@@ -527,6 +545,7 @@ export default function ExpensesPage() {
                     <TableHead>الفئة</TableHead>
                     <TableHead>المبلغ</TableHead>
                     <TableHead>الحالة</TableHead>
+                    <TableHead>المرسل</TableHead>
                     <TableHead>بواسطة</TableHead>
                     <TableHead>إجراءات</TableHead>
                   </TableRow>
@@ -556,6 +575,7 @@ export default function ExpensesPage() {
                           {getStatusLabel(expense.status)}
                         </Badge>
                       </TableCell>
+                      <TableCell>{expense.senderName || '—'}</TableCell>
                       <TableCell className="text-muted-foreground">
                         {expense.createdBy}
                       </TableCell>

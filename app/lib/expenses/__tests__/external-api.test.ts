@@ -31,13 +31,17 @@ test('from / to: date-only covers the whole Riyadh day; ISO used as-is; bad inpu
 
 test('external expense body: validated, status fields ignored, externalId trimmed', () => {
   const data = parseExternalExpense({ title: ' Fuel ', amount: '12.345', category: 'operations', externalId: ' abc-1 ', status: 'approved', approvedBy: 'x', createdBy: 'y' });
-  assert.deepEqual(data, { merchantId: 'default', title: 'Fuel', description: undefined, amount: 12.35, currency: 'SAR', category: 'operations', expenseDate: data.expenseDate, notes: undefined, externalId: 'abc-1' });
+  assert.deepEqual(data, { merchantId: 'default', title: 'Fuel', description: undefined, amount: 12.35, currency: 'SAR', category: 'operations', expenseDate: data.expenseDate, notes: undefined, senderName: undefined, externalId: 'abc-1' });
   assert.ok(!('status' in data) && !('createdBy' in data) && !('approvedBy' in data));
   assert.throws(() => parseExternalExpense({ title: 'x', amount: 0, category: 'other' }), /أكبر من صفر/);
   assert.throws(() => parseExternalExpense({ title: 'x', amount: 5, category: 'nope' }), /الفئة/);
   assert.throws(() => parseExternalExpense({ title: 'x', amount: 5, category: 'other', externalId: 7 }), /externalId/);
   assert.throws(() => parseExternalExpense({ title: 'x', amount: 5, category: 'other', currency: 'riyal' }), /العملة/);
   assert.throws(() => parseExternalExpense([]), /JSON/);
+  assert.equal(parseExternalExpense({ title: 'x', amount: 5, category: 'other', senderName: ' أنيس ' }).senderName, 'أنيس');
+  assert.equal(parseExternalExpense({ title: 'x', amount: 5, category: 'other', senderName: '  ' }).senderName, undefined);
+  assert.throws(() => parseExternalExpense({ title: 'x', amount: 5, category: 'other', senderName: 3 }), /senderName/);
+  assert.throws(() => parseExternalExpense({ title: 'x', amount: 5, category: 'other', senderName: 'a'.repeat(201) }), /senderName/);
 });
 
 test('external status update: only approved/rejected, nothing but status', () => {
@@ -47,4 +51,12 @@ test('external status update: only approved/rejected, nothing but status', () =>
   assert.throws(() => parseExternalStatusUpdate({}), /status/);
   assert.throws(() => parseExternalStatusUpdate({ status: 'approved', amount: 1 }), /amount/);
   assert.throws(() => parseExternalStatusUpdate([]), /JSON/);
+});
+
+test('external PATCH: senderName alone, with status, or cleared', () => {
+  assert.deepEqual(parseExternalStatusUpdate({ senderName: ' عبدالرزاق ' }), { senderName: 'عبدالرزاق' });
+  assert.deepEqual(parseExternalStatusUpdate({ senderName: null }), { senderName: null });
+  assert.deepEqual(parseExternalStatusUpdate({ status: 'approved', senderName: 'أنيس' }), { status: 'approved', senderName: 'أنيس' });
+  assert.throws(() => parseExternalStatusUpdate({ senderName: 'x', status: 'pending' }), /status/);
+  assert.throws(() => parseExternalStatusUpdate({ senderName: 'x', notes: 'y' }), /notes/);
 });

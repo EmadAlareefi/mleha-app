@@ -5,7 +5,7 @@ import { authOptions } from '@/app/lib/auth';
 import { hasServiceAccess } from '@/app/lib/service-access';
 import { Prisma } from '@prisma/client';
 import { EXPENSES_API_CREATOR, errorResponse, expenseApiKeyAuth } from '@/app/lib/expenses/auth';
-import { parseDateRange, parseExternalExpense } from '@/app/lib/expenses/external-api';
+import { parseDateRange, parseExternalExpense, parseSenderName } from '@/app/lib/expenses/external-api';
 import { ExpenseError } from '@/app/lib/expenses/domain';
 
 const invalidKey = () => NextResponse.json({ error: 'مفتاح API غير صالح' }, { status: 401 });
@@ -144,6 +144,13 @@ export async function POST(request: NextRequest) {
       attachments,
       notes,
     } = body;
+    let senderName: string | null | undefined;
+    try {
+      senderName = parseSenderName(body.senderName);
+    } catch (error) {
+      if (error instanceof ExpenseError) return errorResponse(error);
+      throw error;
+    }
 
     // Validate required fields
     if (!title || !amount || !category) {
@@ -172,6 +179,7 @@ export async function POST(request: NextRequest) {
         expenseDate: expenseDate ? new Date(expenseDate) : new Date(),
         attachments,
         notes,
+        senderName: senderName ?? undefined,
         createdBy:
           (session.user as any)?.username ||
           (session.user as any)?.name ||
