@@ -126,13 +126,31 @@ function hasGift(rawGift: unknown): boolean {
   return false;
 }
 
-/** A gift-wrap add-on bought with the order (Salla `options`, type order_option). */
+function moneyAmount(value: unknown): number {
+  const raw = isPlainObject(value) ? value.amount : value;
+  const amount = typeof raw === 'number' ? raw : Number.parseFloat(getStringValue(raw));
+  return Number.isFinite(amount) ? amount : 0;
+}
+
+/**
+ * A paid gift-wrap add-on (Salla `options`, type order_option). The store adds a
+ * free «تغليف كهدية» (earlier «تغليف مخصص») to almost every order, so only an
+ * option the customer paid for counts as gift wrap.
+ */
 function hasGiftWrapOption(rawOptions: unknown): boolean {
   if (!Array.isArray(rawOptions)) return false;
   return rawOptions.some((option) => {
     if (!isOrderOption(option)) return false;
     const name = getStringValue(option?.name ?? option?.product?.name);
-    return name.includes('هدية') || name.includes('تغليف');
+    if (!name.includes('هدية') && !name.includes('تغليف')) return false;
+    const amounts = isPlainObject(option?.amounts) ? option.amounts : {};
+    const paid = Math.max(
+      moneyAmount(amounts.total),
+      moneyAmount(amounts.price_without_tax),
+      moneyAmount(amounts.original_price),
+      moneyAmount(option?.price),
+    );
+    return paid > 0;
   });
 }
 

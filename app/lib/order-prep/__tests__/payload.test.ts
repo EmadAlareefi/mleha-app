@@ -141,8 +141,29 @@ const giftWrapOption = {
   quantity: 1,
   options: [],
   product_type: 'order_option',
+  amounts: { total: { amount: 15, currency: 'SAR' }, price_without_tax: { amount: 13.04, currency: 'SAR' } },
   product: { id: 870445212, sku: '', name: 'تغليف كهدية', type: 'order_option' },
 };
+
+// The store adds this free option to almost every order: it is no gift.
+const freeGiftWrapOption = {
+  ...giftWrapOption,
+  id: 958406567,
+  amounts: { total: { amount: 0, currency: 'SAR' }, price_without_tax: { amount: 0, currency: 'SAR' } },
+};
+
+test('a free gift-wrap option is not a gift', () => {
+  for (const name of ['تغليف كهدية', 'تغليف مخصص']) {
+    const order = buildPrepOrder({
+      orderId: '9',
+      orderNumber: '9',
+      placedAt: null,
+      rawOrder: { ...rawOrder, gift: null, options: [{ ...freeGiftWrapOption, name }] },
+      locations: [],
+    });
+    assert.equal(order.gift, null, name);
+  }
+});
 
 test('buildPrepOrder never takes the gift-wrap order option as the item', () => {
   const order = buildPrepOrder({
