@@ -1831,6 +1831,8 @@ model Expense {
 
   // Notes
   notes String? @db.Text
+  // Who sent the expense (e.g. the WhatsApp group member, via the maleha integration)
+  senderName String?
 
   @@index([merchantId])
   @@index([category])
