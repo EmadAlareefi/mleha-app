@@ -31,17 +31,27 @@ async function post(body: object) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  const result = await response.json();
-  if (!response.ok) throw Error(result.message || 'تعذر تنفيذ العملية');
-  return result;
+  const result = await response.json().catch(() => undefined);
+  if (response.ok && result !== undefined) return result;
+  throw new PostError(result?.message || result?.error?.message || 'تعذر تنفيذ العملية، أعد المحاولة', !!result?.stale);
 }
+class PostError extends Error {
+  constructor(
+    message: string,
+    readonly stale: boolean,
+  ) {
+    super(message);
+  }
+}
+const messageOf = (e: unknown) =>
+  e instanceof TypeError ? 'تعذر الاتصال. تحقق من الشبكة وحاول مرة أخرى' : e instanceof Error ? e.message : String(e);
 async function print(row: Task) {
   const response = await fetch('/api/order-prep/print-order-number', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ orderId: row.orderId, orderNumber: row.number }),
   });
-  if (!response.ok || !(await response.json()).success) throw Error('تعذرت الطباعة، أعد المحاولة');
+  if (!response.ok || !(await response.json().catch(() => null))?.success) throw Error('تعذرت الطباعة، أعد المحاولة');
 }
 export function ShelfBoard({ requestId, orderId }: { requestId?: string; orderId?: string }) {
   const [rows, set] = useState<Task[]>([]);
@@ -111,7 +121,7 @@ export function ShelfBoard({ requestId, orderId }: { requestId?: string; orderId
                           await post({ action, orderId: r.orderId, version: r.updatedAt });
                           location.reload();
                         } catch (e) {
-                          alert(String(e));
+                          alert(messageOf(e));
                         }
                       }}
                     >
@@ -143,10 +153,11 @@ export function ShelfGate({
   const [error, warn] = useState('');
   const [busy, wait] = useState(false);
   const lock = useRef(false);
+  const pollFailures = useRef(0);
   const pickup = view?.order.shelfNumber && received !== view.assignmentId ? view : null;
   const visible = !!(task || pickup);
   useEffect(() => block(visible), [visible, block]);
-  async function act(action: string, code?: string) {
+  async function act(action: string, extra: { code?: string; index?: number; typed?: boolean } = {}) {
     if (lock.current) return;
     lock.current = true;
     wait(true);
@@ -157,14 +168,18 @@ export function ShelfGate({
         action,
         orderId: task?.orderId ?? view?.order.orderId,
         version: task?.updatedAt,
-        code,
+        ...extra,
       });
-      if (action === 'store') await refresh();
+      if (action === 'store' || action === 'missing') await refresh();
       if (action === 'collect' && view) receive(view.assignmentId);
-      else if (action === 'missing') warn('تم إبلاغ المشرف، انتظر حل المشكلة ثم حدّث الصفحة');
-      else set(result);
+      else if (action !== 'missing') set(result);
     } catch (e) {
-      warn(String(e));
+      warn(messageOf(e));
+      if (e instanceof PostError && e.stale) {
+        // Freed or changed elsewhere: drop this copy and load the current one.
+        if (task) set(null);
+        else await refresh();
+      }
     } finally {
       lock.current = false;
       wait(false);
@@ -178,11 +193,14 @@ export function ShelfGate({
       try {
         const result = await post({ action: 'poll', claim });
         if (alive) {
+          pollFailures.current = 0;
           set(result);
           warn('');
         }
       } catch {
-        if (alive) warn('تعذر تحميل حجوزات الاستبدال');
+        // One missed check is normal on warehouse Wi-Fi; the next is seconds away.
+        pollFailures.current += 1;
+        if (alive && pollFailures.current >= 3) warn('تعذر تحميل حجوزات الاستبدال');
       } finally {
         lock.current = false;
       }
@@ -199,10 +217,14 @@ export function ShelfGate({
   const scanner = useBarcodeScanner({
     keyboard: visible && !restock,
     onScan: (value) => {
-      if (visible && !restock) void act(task ? (printed ? 'store' : 'scan') : 'collect', value.trim());
+      if (visible && !restock) void act(task ? (printed ? 'store' : 'scan') : 'collect', { code: value.trim() });
     },
   });
   const stop = scanner.stop;
+  const typeLabel = () => {
+    const code = prompt('اكتب آخر 4 أرقام من ملصق الطلب');
+    if (code) void act(task ? 'store' : 'collect', { code, typed: true });
+  };
   useEffect(() => {
     if (!visible) stop();
   }, [visible, stop]);
@@ -222,9 +244,9 @@ export function ShelfGate({
             ? 'أعد القطع المحجوزة من رف الاستبدال إلى مواقعها'
             : task
               ? printed
-                ? 'ألصق الملصق وضع الطلب على رف الاستبدال ثم امسح ملصق الطلب لتأكيد الحجز'
-                : 'لا تشحن الطلب. امسح كل قطعة وتأكد من المقاس ثم اطبع الملصق'
-              : 'استلم الطلب من رف الاستبدال وامسح باركود ملصق الطلب'}
+                ? 'ألصق الملصق وضع الطلب على رف الاستبدال ثم امسح الملصق أو اكتب رقمه لتأكيد الحجز'
+                : 'لا تشحن الطلب. خذ كل قطعة وتأكد من المقاس وأكّدها ثم اطبع الملصق'
+              : 'استلم الطلب من رف الاستبدال وامسح الملصق أو اكتب رقمه'}
         </p>
         {task?.items.map((i) => (
           <div className="rounded-xl bg-white p-4 shadow" key={i.index}>
@@ -234,12 +256,21 @@ export function ShelfGate({
             <p>
               {i.sku} · {i.location} {i.locationNote}
             </p>
-            تم مسح {task.checks[i.index] || 0} من {i.quantity}
+            تم تأكيد {task.checks[i.index] || 0} من {i.quantity}
+            {task.state === 'picking' && (task.checks[i.index] || 0) < i.quantity && (
+              <button
+                disabled={busy}
+                onClick={() => act('confirm', { index: i.index })}
+                className="mt-3 block w-full rounded-xl bg-emerald-600 p-4 text-lg font-bold text-white disabled:opacity-50"
+              >
+                تأكيد القطعة{i.size ? ` — المقاس ${i.size}` : ''}
+              </button>
+            )}
           </div>
         ))}
-        {error && (
+        {(error || scanner.error) && (
           <p role="alert" className="text-red-800">
-            {error}
+            {error || scanner.error}
           </p>
         )}
         <fieldset
@@ -251,6 +282,7 @@ export function ShelfGate({
           ) : (
             <>
               <button onClick={() => (scanner.active ? scanner.stop() : void scanner.start())}>الكاميرا</button>
+              {(!task || printed) && <button onClick={typeLabel}>كتابة رقم الملصق</button>}
               {task && task.items.every((i) => task.checks[i.index] >= i.quantity) && (
                 <button onClick={() => act('printed')}>{printed ? 'إعادة الطباعة' : 'طباعة ملصق الطلب'}</button>
               )}

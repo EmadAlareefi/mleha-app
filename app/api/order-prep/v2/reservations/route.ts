@@ -2,10 +2,11 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { hasServiceAccess } from '@/app/lib/service-access';
 import { prisma } from '@/lib/prisma';
+import { log } from '@/app/lib/logger';
 import { requireBoardUser, requirePrepUser } from '@/app/lib/order-prep/route-auth';
 import { buildOrderForClaim, handOffShelfOrder, loadQueueContext } from '@/app/lib/order-prep/queue';
 import { merchant, syncShelf } from '@/app/lib/order-prep/shelf';
-import { shelfComplete, shelfLabelMatches, shelfScan } from '@/app/lib/order-prep/shelf-rules';
+import { shelfComplete, shelfConfirm, shelfLabelMatches, shelfLabelTyped, shelfScan } from '@/app/lib/order-prep/shelf-rules';
 import type { PrepItem } from '@/app/lib/order-prep/types';
 import type { Prisma } from '@prisma/client';
 
@@ -33,7 +34,26 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const { action, orderId, code, version, claim } = await req.json();
+  try {
+    return await handle(await req.json());
+  } catch (error) {
+    log.error('Exchange reservation action failed', { error: String(error) });
+    return Response.json({ message: 'تعذر تنفيذ العملية، أعد المحاولة' }, { status: 503 });
+  }
+}
+
+type Body = {
+  action?: string;
+  orderId?: string;
+  code?: string;
+  version?: string;
+  claim?: boolean;
+  index?: number;
+  /** `code` was typed from the label, not scanned. */
+  typed?: boolean;
+};
+
+async function handle({ action = '', orderId, code, version, claim, index, typed }: Body) {
   const admin = ['reset', 'resume'].includes(action);
   const auth = admin ? await requireBoardUser() : await requirePrepUser();
   if ('response' in auth) return auth.response;
@@ -44,7 +64,10 @@ export async function POST(req: Request) {
     async (tx) => {
       await syncShelf(tx);
       const db = tx.exchangeReservation;
-      const fail = (message = 'تغيرت حالة الحجز، حدّث الصفحة') => Response.json({ message }, { status: 409 });
+      // Without a message the phone's copy is out of date, and it reloads the task.
+      const fail = (message?: string) =>
+        Response.json({ message: message ?? 'تغيرت حالة الحجز', stale: !message }, { status: 409 });
+      const labelOk = (number: string) => (typed ? shelfLabelTyped(number, code) : shelfLabelMatches(number, code));
       const own = { merchantId: merchant, owner, state: { in: ['picking', 'printed', 'restock'] } };
       const active = await db.findFirst({ where: own });
       if (action === 'poll' && (active || !claim)) return Response.json(active ?? null);
@@ -78,8 +101,12 @@ export async function POST(req: Request) {
           where: { merchantId: merchant, orderId, userId: owner!, status: { in: ['assigned', 'preparing'] } },
         });
         if (!assignment || !['ready', 'collected'].includes(row.state)) return fail();
-        if (action === 'missing') return update({ state: 'issue', owner: null }, true);
-        if (!shelfLabelMatches(row.number, code)) return fail('باركود الطلب غير مطابق');
+        if (action === 'missing') {
+          // The supervisor takes it from here; the packer moves on to the next order.
+          await tx.orderPrepAssignment.delete({ where: { id: assignment.id } });
+          return update({ state: 'issue', owner: null }, true);
+        }
+        if (!labelOk(row.number)) return fail('رقم الملصق غير مطابق لهذا الطلب');
         return update({ state: 'collected', collectedAt: new Date(), owner }, true);
       }
       if (version !== row.updatedAt.toISOString()) return fail();
@@ -107,9 +134,14 @@ export async function POST(req: Request) {
         if (!result) return fail('القطعة غير مطابقة أو تم مسحها مسبقاً');
         return update({ checks: result });
       }
-      if (!shelfComplete(items, checks)) return fail('امسح جميع القطع');
+      if (action === 'confirm') {
+        const result = shelfConfirm(items, checks, index);
+        if (!result) return fail('تم تأكيد هذه القطعة مسبقاً');
+        return update({ checks: result });
+      }
+      if (!shelfComplete(items, checks)) return fail('أكّد جميع القطع أولاً');
       if (action === 'printed') return update({ state: 'printed' });
-      if (action === 'store' && context && row.state === 'printed' && shelfLabelMatches(row.number, code)) {
+      if (action === 'store' && context && row.state === 'printed' && labelOk(row.number)) {
         const request = await tx.returnRequest.findUnique({
           where: { id: row.requestId },
           select: { exchangeOrderReleasedAt: true, exchangeOrderHoldActive: true },
@@ -122,8 +154,9 @@ export async function POST(req: Request) {
         if (released) await handOffShelfOrder(tx, context, { id: owner, name: user.name }, row.orderId);
         return result;
       }
-      return fail('امسح ملصق الطلب الصحيح');
+      return fail('رقم الملصق غير مطابق لهذا الطلب');
     },
-    { timeout: 15000 },
+    // Same limits as the prep queue: this waits on the same lock.
+    { maxWait: 15_000, timeout: 30_000 },
   );
 }
