@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import { useBarcodeScanner } from '@/components/hooks/useBarcodeScanner';
+import { ItemRow, SingleItem, ZoomedImage } from './OrderView';
 import { ScannerPanel } from './ScannerPanel';
 import type { PrepItem, PrepAssignmentView } from '@/app/lib/order-prep/types';
 const url = '/api/order-prep/v2/reservations';
@@ -152,6 +153,7 @@ export function ShelfGate({
   const [received, receive] = useState('');
   const [error, warn] = useState('');
   const [busy, wait] = useState(false);
+  const [zoom, setZoom] = useState<string | null>(null);
   const lock = useRef(false);
   const pollFailures = useRef(0);
   const pickup = view?.order.shelfNumber && received !== view.assignmentId ? view : null;
@@ -248,26 +250,32 @@ export function ShelfGate({
                 : 'لا تشحن الطلب. خذ كل قطعة وتأكد من المقاس وأكّدها ثم اطبع الملصق'
               : 'استلم الطلب من رف الاستبدال وامسح الملصق أو اكتب رقمه'}
         </p>
-        {task?.items.map((i) => (
-          <div className="rounded-xl bg-white p-4 shadow" key={i.index}>
-            <b>
-              {i.name} · {i.size} {i.color}
-            </b>
-            <p>
-              {i.sku} · {i.location} {i.locationNote}
-            </p>
-            تم تأكيد {task.checks[i.index] || 0} من {i.quantity}
-            {task.state === 'picking' && (task.checks[i.index] || 0) < i.quantity && (
-              <button
-                disabled={busy}
-                onClick={() => act('confirm', { index: i.index })}
-                className="mt-3 block w-full rounded-xl bg-emerald-600 p-4 text-lg font-bold text-white disabled:opacity-50"
-              >
-                تأكيد القطعة{i.size ? ` — المقاس ${i.size}` : ''}
-              </button>
-            )}
-          </div>
-        ))}
+        {task?.items.map((i) => {
+          const checked = task.checks[i.index] || 0;
+          const confirmable = task.state === 'picking' && checked < i.quantity;
+          const confirm = () => void act('confirm', { index: i.index });
+          return (
+            <div className="space-y-2" key={i.index}>
+              {task.items.length === 1 ? (
+                <SingleItem item={i} progress={undefined} onZoom={setZoom} />
+              ) : (
+                <ItemRow item={i} checked={checked} scanned={false} onTap={confirmable && !busy ? confirm : undefined} onZoom={setZoom} />
+              )}
+              <p className="px-1 font-bold">
+                تم تأكيد {checked} من {i.quantity}
+              </p>
+              {confirmable && (
+                <button
+                  disabled={busy}
+                  onClick={confirm}
+                  className="block w-full rounded-xl bg-emerald-600 p-4 text-lg font-bold text-white disabled:opacity-50"
+                >
+                  تأكيد القطعة{i.size ? ` — المقاس ${i.size}` : ''}
+                </button>
+              )}
+            </div>
+          );
+        })}
         {(error || scanner.error) && (
           <p role="alert" className="text-red-800">
             {error || scanner.error}
@@ -298,6 +306,7 @@ export function ShelfGate({
           <button onClick={() => location.reload()}>تحديث</button>
         </fieldset>
         <ScannerPanel active={scanner.active} videoRef={scanner.videoRef} onClose={scanner.stop} />
+        {zoom && <ZoomedImage url={zoom} onClose={() => setZoom(null)} />}
       </div>
     </div>
   );
