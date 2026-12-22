@@ -238,7 +238,7 @@ async function PromoMonitorContent({ windowKey, query }: { windowKey: string; qu
       {!snapshot.enabled && (
         <Alert className="border-amber-200 bg-amber-50 text-amber-900">
           <AlertTriangle className="size-4" />
-          <AlertDescription>حد عرض الريال متوقف حالياً (PROMO_LIMIT_CATEGORY_IDS=off).</AlertDescription>
+          <AlertDescription>حد عرض الريال متوقف حالياً.</AlertDescription>
         </Alert>
       )}
 

@@ -9,14 +9,15 @@ import { getSallaOrderItems } from '@/app/lib/salla-api';
  * Every product in the promo category (sold at 1 SAR) may be bought at most
  * PROMO_LIMIT_MAX_PER_CUSTOMER times per order, across the whole category. The
  * storefront script on mleha.com blocks it in the cart; order-prep
- * re-checks it here in case an order slipped through anyway. Shipping no longer
- * does: the promotion ended (2026-12-22).
+ * re-checks it here in case an order slipped through anyway. Shipping does not.
+ *
+ * The promotion ended on 2026-12-22, so the guard is off unless
+ * PROMO_LIMIT_CATEGORY_IDS is set (the 1 SAR category was 289631972).
+ *
  * Earlier promo orders by the same customer no longer block preparing
  * a new one — only promo units within the order itself count.
  */
 
-/** "القسم المجاني" on mleha.com — the hidden category holding the 1 SAR products. */
-const DEFAULT_PROMO_CATEGORY_IDS = ['289631972'];
 const DEFAULT_MAX_PER_CUSTOMER = 1;
 
 /** Orders in these states never shipped, so they don't use up the customer's allowance. */
@@ -41,15 +42,10 @@ export interface PromoLimitConfig {
   maxPerCustomer: number;
 }
 
-/** PROMO_LIMIT_CATEGORY_IDS: comma-separated category ids, or "off" to disable the guard. */
+/** PROMO_LIMIT_CATEGORY_IDS: comma-separated category ids; unset or "off" disables the guard. */
 export function getPromoLimitConfig(env: Record<string, string | undefined> = process.env): PromoLimitConfig {
   const rawIds = (env.PROMO_LIMIT_CATEGORY_IDS ?? '').trim();
-  if (rawIds.toLowerCase() === 'off') {
-    return { enabled: false, categoryIds: [], maxPerCustomer: DEFAULT_MAX_PER_CUSTOMER };
-  }
-  const categoryIds = rawIds
-    ? rawIds.split(',').map((id) => id.trim()).filter((id) => /^\d+$/.test(id))
-    : DEFAULT_PROMO_CATEGORY_IDS;
+  const categoryIds = rawIds.split(',').map((id) => id.trim()).filter((id) => /^\d+$/.test(id));
   const parsedMax = Number.parseInt(env.PROMO_LIMIT_MAX_PER_CUSTOMER ?? '', 10);
   const maxPerCustomer = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : DEFAULT_MAX_PER_CUSTOMER;
   return { enabled: categoryIds.length > 0, categoryIds, maxPerCustomer };

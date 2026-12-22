@@ -17,8 +17,8 @@ const prior: PromoPriorOrder = {
   quantity: 1,
 };
 
-test('config defaults to the free category with a limit of 1, and can be switched off', () => {
-  assert.deepEqual(getPromoLimitConfig({}), { enabled: true, categoryIds: ['289631972'], maxPerCustomer: 1 });
+test('the guard is off unless promo categories are configured', () => {
+  assert.deepEqual(getPromoLimitConfig({}), { enabled: false, categoryIds: [], maxPerCustomer: 1 });
   assert.equal(getPromoLimitConfig({ PROMO_LIMIT_CATEGORY_IDS: 'off' }).enabled, false);
   assert.deepEqual(getPromoLimitConfig({ PROMO_LIMIT_CATEGORY_IDS: '1, 2', PROMO_LIMIT_MAX_PER_CUSTOMER: '2' }), {
     enabled: true,
