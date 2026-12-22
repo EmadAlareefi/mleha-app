@@ -499,9 +499,10 @@ Expense automation uses synthetic, in-memory fixtures in `app/lib/expenses/__tes
 
 Apply `prisma/migrations/202612190001_exchange_shelf/migration.sql` once before deploying the prep queue changes. Regenerate Prisma Client. The hold reconciliation job and the prep screen backfill paid and fully credited replacements whose mirrored Salla status matches the reservation hold. The queue lock and merchant/order primary key prevent duplicate claims.
 
-- On the amber prep screen, scan the replacement pieces and check sizes. Print the replacement order ticket, attach it, place the package on رف الاستبدال and scan the ticket to confirm. A print retry is safe. No stock adjustment or shipping update is made.
-- After release, the green pickup screen requires the order ticket before normal item checks. Orders released before reservation begins use normal picking. An active picker finishes labelling and gets the released package in their prep slots when eligible.
+- On the amber prep screen, confirm each replacement piece by scanning it or tapping تأكيد القطعة after checking its size. Print the replacement order ticket, attach it, place the package on رف الاستبدال and scan the ticket (or type its last four digits) to confirm. A print retry is safe. No stock adjustment or shipping update is made.
+- After release, the green pickup screen requires the order ticket (scanned or typed) before normal item checks. Reporting the package missing sends it to the supervisor and gives the packer their next order. Orders released before reservation begins use normal picking. An active picker finishes labelling and gets the released package in their prep slots when eligible.
 - In the live prep dashboard, expand حجوزات الاستبدال. If a device disconnects, reopen prep under the same account. For reassignment, locate all scanned pieces and hand them over before selecting إعادة الإسناد. For a missing package, resolve its physical location before reopening or closing the reservation. Only close after returning pieces to stock.
+- A claimed reservation with no confirmed piece returns to the list after 30 minutes, and closes by itself if the order already has a shipment.
 - Cancelled reservations create restocking work. Return only the pieces actually set aside, using the original locations shown, and confirm.
 
 Scanner test fixtures in `app/lib/order-prep/__tests__/shelf.test.ts` use a shared SKU across two sizes and a synthetic order number with a leading zero.
