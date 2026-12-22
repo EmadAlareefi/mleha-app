@@ -8,10 +8,11 @@ import { getSallaOrderItems } from '@/app/lib/salla-api';
  *
  * Every product in the promo category (sold at 1 SAR) may be bought at most
  * PROMO_LIMIT_MAX_PER_CUSTOMER times per order, across the whole category. The
- * storefront script on mleha.com blocks it in the cart; order-prep and
- * order-shipping re-check it here in case an order slipped through anyway.
- * Earlier promo orders by the same customer no longer block preparing or
- * shipping a new one — only promo units within the order itself count.
+ * storefront script on mleha.com blocks it in the cart; order-prep
+ * re-checks it here in case an order slipped through anyway. Shipping no longer
+ * does: the promotion ended (2026-12-22).
+ * Earlier promo orders by the same customer no longer block preparing
+ * a new one — only promo units within the order itself count.
  */
 
 /** "القسم المجاني" on mleha.com — the hidden category holding the 1 SAR products. */
@@ -460,7 +461,7 @@ export async function checkOrderPromoLimit(params: {
 export const PROMO_LIMIT_ERROR_CODE = 'PROMO_LIMIT_EXCEEDED';
 
 /**
- * Shared server guard for staff actions (completing prep, creating shipments).
+ * Shared server guard for staff actions (completing prep).
  * Returns the 409 body when the order breaks the promo limit — there is no
  * override: the order has to be fixed in Salla (extra promo items removed)
  * before it can be prepared or shipped. Returns

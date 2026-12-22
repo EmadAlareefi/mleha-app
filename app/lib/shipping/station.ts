@@ -3,7 +3,6 @@ import { prisma } from '@/lib/prisma';
 import { loadLastStops } from '@/app/lib/order-prep/stop-reason';
 import { log } from '@/app/lib/logger';
 import { printCommercialInvoiceIfInternational } from '@/app/lib/international-printing';
-import { getPromoProductIds } from '@/app/lib/promo-limit';
 import { CUSTOMER_HOLD_MESSAGE, isOrderHeldByCustomer } from '@/app/lib/order-manage/hold';
 import { STATUS_IDS } from '@/SALLA_ORDER_STATUSES';
 import { loadLocations } from '@/app/lib/order-prep/locations';
@@ -108,7 +107,6 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
     [...rawItems.map((item) => item?.sku ?? item?.product?.sku), ...order.items.map((item) => item.sku)],
     [...rawItems.map((item) => (item?.product?.id ? String(item.product.id) : null)), ...order.items.map((item) => item.productId)],
   );
-  const promoIds = await getPromoProductIds(MERCHANT_ID).catch(() => [] as string[]);
   const card = buildPrepOrder({
     orderId,
     orderNumber,
@@ -118,7 +116,6 @@ export async function getStationView(orderId: string): Promise<{ view: StationVi
     locations,
     giftFlagged: Boolean(gift),
     highPriority: Boolean(highPriority),
-    promoProductIds: new Set(promoIds),
   });
 
   const statuses = ((prepRow?.orderData as any)?.prepItemStatuses ?? []) as Array<{ index?: number; status?: string }>;
