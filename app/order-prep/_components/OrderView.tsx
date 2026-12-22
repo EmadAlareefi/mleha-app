@@ -91,20 +91,24 @@ export function OrderView({
         </div>
       )}
 
-      {zoom && (
-        <button
-          type="button"
-          onClick={() => setZoom(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
-          aria-label="إغلاق الصورة"
-        >
-          <span className="relative h-full w-full">
-            <Image src={zoom} alt="" fill unoptimized sizes="100vw" className="object-contain" />
-          </span>
-          <X className="absolute left-4 top-4 h-8 w-8 text-white" />
-        </button>
-      )}
+      {zoom && <ZoomedImage url={zoom} onClose={() => setZoom(null)} />}
     </div>
+  );
+}
+
+export function ZoomedImage({ url, onClose }: { url: string; onClose: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
+      aria-label="إغلاق الصورة"
+    >
+      <span className="relative h-full w-full">
+        <Image src={url} alt="" fill unoptimized sizes="100vw" className="object-contain" />
+      </span>
+      <X className="absolute left-4 top-4 h-8 w-8 text-white" />
+    </button>
   );
 }
 
@@ -189,7 +193,8 @@ function LocationChip({ location, note, large }: { location: string | null; note
   );
 }
 
-function SingleItem({
+/** One piece: large photo, size and shelf. Shared with the exchange reservation screen. */
+export function SingleItem({
   item,
   progress,
   onZoom,
@@ -249,7 +254,8 @@ function ItemMeta({ item }: { item: PrepItem }) {
   );
 }
 
-function ItemRow({
+/** One line of several. Without `onTap` it only displays; without `onReset` the count can't be undone. */
+export function ItemRow({
   item,
   checked,
   scanned,
@@ -260,8 +266,8 @@ function ItemRow({
   item: PrepItem;
   checked: number;
   scanned: boolean;
-  onTap: () => void;
-  onReset: () => void;
+  onTap?: () => void;
+  onReset?: () => void;
   onZoom: (url: string) => void;
 }) {
   const done = checked >= item.quantity;
@@ -284,7 +290,7 @@ function ItemRow({
       ) : (
         <div className="flex h-28 w-22 shrink-0 items-center justify-center rounded-xl bg-muted text-xs text-muted-foreground">—</div>
       )}
-      <button type="button" onClick={onTap} disabled={done} className="flex min-w-0 flex-1 flex-col gap-1.5 text-right">
+      <button type="button" onClick={onTap} disabled={done || !onTap} className="flex min-w-0 flex-1 flex-col gap-1.5 text-right">
         <span className="line-clamp-2 text-sm font-bold text-foreground">{item.name}</span>
         <span className="flex gap-1.5">
           <SizeChip size={item.size} />
@@ -296,7 +302,7 @@ function ItemRow({
         <button
           type="button"
           onClick={onTap}
-          disabled={done}
+          disabled={done || !onTap}
           aria-label="تأكيد قطعة"
           className={cn(
             'flex h-14 w-14 flex-col items-center justify-center rounded-xl text-lg font-extrabold',
@@ -305,7 +311,7 @@ function ItemRow({
         >
           {done ? <Check className="h-7 w-7" /> : `${checked}/${item.quantity}`}
         </button>
-        {checked > 0 && (
+        {checked > 0 && onReset && (
           <button type="button" onClick={onReset} aria-label="إعادة العد" className="rounded-md p-1 text-muted-foreground">
             <RotateCcw className="h-4 w-4" />
           </button>
