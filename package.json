@@ -67,6 +67,7 @@
     "zoko:delay-apology": "DOTENV_CONFIG_PATH=.env.local node -r dotenv/config --import tsx scripts/send-delay-apology.ts",
     "shipping-info": "node --import tsx scripts/shipping-info-setup.ts",
     "test:order-tracking": "node --test --import tsx app/lib/order-tracking/__tests__/*.test.ts",
+    "test:international-analytics": "node --test --import tsx app/lib/international-analytics/__tests__/*.test.ts",
     "test:shipping-info": "node --test --import tsx app/lib/shipping-info/__tests__/*.test.ts"
   },
   "dependencies": {

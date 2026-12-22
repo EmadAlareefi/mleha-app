@@ -43,6 +43,7 @@ const NEW_SERVICES: Partial<Record<ServiceKey, string>> = {
   'staff-orders-manage': '2026-12-02T00:00:00Z',
   'international-orders': '2026-12-02T00:00:00Z',
   complaints: '2026-12-15T00:00:00Z',
+  'international-analytics': '2026-12-22T00:00:00Z',
 };
 const NEW_SERVICE_DAYS = 21;
 const NEWS_WINDOW_DAYS = 30;

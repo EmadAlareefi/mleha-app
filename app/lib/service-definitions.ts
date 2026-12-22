@@ -76,6 +76,17 @@ const serviceDefinitionsData = [
     assignable: true,
   },
   {
+    key: 'international-analytics',
+    title: 'تحليلات الطلبات الدولية',
+    description: 'مبيعات كل دولة، العميلات، مصادر الطلبات، المنتجات، سرعة الشحن والتوصيل، والمرتجعات خارج السعودية',
+    icon: '🌐',
+    href: '/international-analytics',
+    color: 'from-sky-500 to-blue-700',
+    defaultRoles: ['admin'],
+    grantsRoles: [],
+    assignable: true,
+  },
+  {
     key: 'shipping-board',
     title: 'مركز قيادة الشحن',
     description: 'شاشة كاملة مباشرة: المتبقي للشحن لكل شركة، الأعطال، الشاحنون، والإنتاجية بالساعة',
