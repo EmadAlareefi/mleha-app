@@ -262,6 +262,7 @@ export function ItemRow({
   onTap,
   onReset,
   onZoom,
+  hideCount,
 }: {
   item: PrepItem;
   checked: number;
@@ -269,6 +270,8 @@ export function ItemRow({
   onTap?: () => void;
   onReset?: () => void;
   onZoom: (url: string) => void;
+  /** Show the piece only, with nothing to confirm. */
+  hideCount?: boolean;
 }) {
   const done = checked >= item.quantity;
   return (
@@ -298,7 +301,7 @@ export function ItemRow({
         </span>
         <ItemMeta item={item} />
       </button>
-      <div className="flex w-14 shrink-0 flex-col items-center justify-between">
+      <div className={cn('flex w-14 shrink-0 flex-col items-center justify-between', hideCount && 'hidden')}>
         <button
           type="button"
           onClick={onTap}

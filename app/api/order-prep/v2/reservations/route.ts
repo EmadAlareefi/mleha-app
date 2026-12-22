@@ -106,7 +106,8 @@ async function handle({ action = '', orderId, code, version, claim, index, typed
           await tx.orderPrepAssignment.delete({ where: { id: assignment.id } });
           return update({ state: 'issue', owner: null }, true);
         }
-        if (!labelOk(row.number)) return fail('رقم الملصق غير مطابق لهذا الطلب');
+        // One tap is enough; a label that was scanned anyway must be this order's.
+        if (code !== undefined && !labelOk(row.number)) return fail('رقم الملصق غير مطابق لهذا الطلب');
         return update({ state: 'collected', collectedAt: new Date(), owner }, true);
       }
       if (version !== row.updatedAt.toISOString()) return fail();
