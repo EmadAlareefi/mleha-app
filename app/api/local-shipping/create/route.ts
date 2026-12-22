@@ -19,7 +19,6 @@ import {
 } from '@/app/lib/local-shipping/messenger';
 import { extractAppliedCouponCodes } from '@/app/lib/returns/exchange-order';
 import { detectInternationalOrder } from '@/app/lib/order-destination';
-import { promoLimitBlock } from '@/app/lib/promo-limit';
 import { CUSTOMER_HOLD_MESSAGE, isOrderHeldByCustomer } from '@/app/lib/order-manage/hold';
 import { normalizePhoneWithDialCode } from '@/app/lib/phone';
 
@@ -248,18 +247,6 @@ export async function POST(request: NextRequest) {
         },
         { status: 400 }
       );
-    }
-
-    const promoBlock = await promoLimitBlock({
-      merchantId: body.merchantId,
-      orderId: String(order.id),
-      orderNumber: normalizedOrderNumber,
-      orderData: order,
-      context: 'local-shipping.create',
-      userId: user?.id ?? null,
-    });
-    if (promoBlock) {
-      return NextResponse.json({ success: false, ...promoBlock }, { status: 409 });
     }
 
     // Orders flagged "لا تشحن" must never get a label.

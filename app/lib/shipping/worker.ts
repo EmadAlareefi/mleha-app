@@ -1,7 +1,6 @@
 import type { ShippingTask } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { log } from '@/app/lib/logger';
-import { promoLimitBlock } from '@/app/lib/promo-limit';
 import { CUSTOMER_HOLD_MESSAGE, isOrderHeldByCustomer } from '@/app/lib/order-manage/hold';
 import { fetchLiveOrder, refreshMirrorFromLive } from '@/app/lib/order-prep/salla-live';
 import {
@@ -217,15 +216,6 @@ export async function processShippingTask(taskId: string, options: { force?: boo
       if (doNotShip) return block(task, 'الطلب موقوف عن الشحن (لا تشحن)');
       if (await findOrderTestCoupon(task.merchantId, task.orderId)) return block(task, TEST_ORDER_MESSAGE);
       if (await isOrderHeldByCustomer(task.merchantId, task.orderId)) return block(task, CUSTOMER_HOLD_MESSAGE);
-
-      const promo = await promoLimitBlock({
-        merchantId: task.merchantId,
-        orderId: task.orderId,
-        orderNumber: task.orderNumber,
-        context: 'shipping-v2.precreate',
-        fetchLive: false,
-      });
-      if (promo) return block(task, promo.error || 'تجاوز حد عرض الريال');
 
       if (task.method === 'international') {
         const decision = await internationalShipDecision(task.merchantId, task.orderId);
