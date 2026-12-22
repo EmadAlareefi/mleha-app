@@ -5,6 +5,8 @@ import { ItemRow, SingleItem, ZoomedImage } from './OrderView';
 import { ScannerPanel } from './ScannerPanel';
 import type { PrepItem, PrepAssignmentView } from '@/app/lib/order-prep/types';
 const url = '/api/order-prep/v2/reservations';
+// Without a limit, one hung request would leave every button disabled.
+const REQUEST_TIMEOUT_MS = 30_000;
 type Task = {
   orderId: string;
   number: string;
@@ -31,6 +33,7 @@ async function post(body: object) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   const result = await response.json().catch(() => undefined);
   if (response.ok && result !== undefined) return result;
@@ -45,12 +48,13 @@ class PostError extends Error {
   }
 }
 const messageOf = (e: unknown) =>
-  e instanceof TypeError ? 'تعذر الاتصال. تحقق من الشبكة وحاول مرة أخرى' : e instanceof Error ? e.message : String(e);
+  e instanceof TypeError || (e instanceof DOMException && e.name === 'TimeoutError') ? 'تعذر الاتصال. تحقق من الشبكة وحاول مرة أخرى' : e instanceof Error ? e.message : String(e);
 async function print(row: Task) {
   const response = await fetch('/api/order-prep/print-order-number', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ orderId: row.orderId, orderNumber: row.number }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   if (!response.ok || !(await response.json().catch(() => null))?.success) throw Error('تعذرت الطباعة، أعد المحاولة');
 }
@@ -154,7 +158,9 @@ export function ShelfGate({
   const [error, warn] = useState('');
   const [busy, wait] = useState(false);
   const [zoom, setZoom] = useState<string | null>(null);
+  const [reporting, setReporting] = useState(false);
   const lock = useRef(false);
+  const polling = useRef<Promise<void> | null>(null);
   const pollFailures = useRef(0);
   const pickup = view?.order.shelfNumber && received !== view.assignmentId ? view : null;
   const visible = !!(task || pickup);
@@ -164,7 +170,10 @@ export function ShelfGate({
     lock.current = true;
     wait(true);
     warn('');
+    setReporting(false);
     try {
+      // A tap during the background check waits for it instead of being dropped.
+      await polling.current;
       if (action === 'printed' && task) await print(task);
       const result = await post({
         action,
@@ -190,8 +199,9 @@ export function ShelfGate({
   useEffect(() => {
     let alive = true;
     const poll = async () => {
-      if (lock.current || pickup || task) return;
-      lock.current = true;
+      if (lock.current || polling.current || pickup || task) return;
+      let finished = () => {};
+      polling.current = new Promise((resolve) => (finished = resolve));
       try {
         const result = await post({ action: 'poll', claim });
         if (alive) {
@@ -204,7 +214,8 @@ export function ShelfGate({
         pollFailures.current += 1;
         if (alive && pollFailures.current >= 3) warn('تعذر تحميل حجوزات الاستبدال');
       } finally {
-        lock.current = false;
+        polling.current = null;
+        finished();
       }
     };
     void poll();
@@ -225,7 +236,7 @@ export function ShelfGate({
   const stop = scanner.stop;
   const typeLabel = () => {
     const code = prompt('اكتب آخر 4 أرقام من ملصق الطلب');
-    if (code) void act(task ? 'store' : 'collect', { code, typed: true });
+    if (code) void act('store', { code, typed: true });
   };
   useEffect(() => {
     if (!visible) stop();
@@ -248,8 +259,17 @@ export function ShelfGate({
               ? printed
                 ? 'ألصق الملصق وضع الطلب على رف الاستبدال ثم امسح الملصق أو اكتب رقمه لتأكيد الحجز'
                 : 'لا تشحن الطلب. خذ كل قطعة وتأكد من المقاس وأكّدها ثم اطبع الملصق'
-              : 'استلم الطلب من رف الاستبدال وامسح الملصق أو اكتب رقمه'}
+              : 'القطع محجوزة وعليها ملصق بهذا الرقم. خذها من رف الاستبدال'}
         </p>
+        {pickup &&
+          !task &&
+          (pickup.order.items.length === 1 ? (
+            <SingleItem item={pickup.order.items[0]} progress={undefined} onZoom={setZoom} />
+          ) : (
+            pickup.order.items.map((i) => (
+              <ItemRow key={i.key} item={i} checked={0} scanned={false} onZoom={setZoom} hideCount />
+            ))
+          ))}
         {task?.items.map((i) => {
           const checked = task.checks[i.index] || 0;
           const confirmable = task.state === 'picking' && checked < i.quantity;
@@ -281,30 +301,49 @@ export function ShelfGate({
             {error || scanner.error}
           </p>
         )}
-        <fieldset
-          disabled={busy}
-          className="flex flex-wrap gap-3 [&_button]:rounded-xl [&_button]:border [&_button]:bg-white [&_button]:p-4"
-        >
-          {restock ? (
-            <button onClick={() => act('returned')}>تمت إعادة القطع للمخزون</button>
-          ) : (
-            <>
-              <button onClick={() => (scanner.active ? scanner.stop() : void scanner.start())}>الكاميرا</button>
-              {(!task || printed) && <button onClick={typeLabel}>كتابة رقم الملصق</button>}
-              {task && task.items.every((i) => task.checks[i.index] >= i.quantity) && (
-                <button onClick={() => act('printed')}>{printed ? 'إعادة الطباعة' : 'طباعة ملصق الطلب'}</button>
+        {task && !reporting && (
+          <fieldset
+            disabled={busy}
+            className="flex flex-wrap gap-3 [&_button]:rounded-xl [&_button]:border [&_button]:bg-white [&_button]:p-4"
+          >
+            {restock ? (
+              <button onClick={() => act('returned')}>تمت إعادة القطع للمخزون</button>
+            ) : (
+              <>
+                <button onClick={() => (scanner.active ? scanner.stop() : void scanner.start())}>الكاميرا</button>
+                {printed && <button onClick={typeLabel}>كتابة رقم الملصق</button>}
+                {task.items.every((i) => task.checks[i.index] >= i.quantity) && (
+                  <button onClick={() => act('printed')}>{printed ? 'إعادة الطباعة' : 'طباعة ملصق الطلب'}</button>
+                )}
+                <button onClick={() => setReporting(true)}>تعذر الحجز</button>
+              </>
+            )}
+            <button onClick={() => location.reload()}>تحديث</button>
+          </fieldset>
+        )}
+        {(pickup || reporting) && (
+          <fieldset disabled={busy} className="fixed inset-x-0 bottom-0 z-10 border-t bg-white p-3 pb-[max(env(safe-area-inset-bottom),12px)]">
+            <div className="mx-auto max-w-xl space-y-2">
+              {reporting && (
+                <p className="text-center font-bold">{task ? 'إبلاغ المشرف بتعذر الحجز؟' : 'إبلاغ المشرف أن الطلب غير موجود على الرف؟'}</p>
               )}
-              <button
-                onClick={() => {
-                  if (confirm('إبلاغ المشرف بالمشكلة؟')) void act(task ? 'issue' : 'missing');
-                }}
-              >
-                {task ? 'تعذر الحجز' : 'الطلب غير موجود'}
-              </button>
-            </>
-          )}
-          <button onClick={() => location.reload()}>تحديث</button>
-        </fieldset>
+              <div className="flex gap-2 [&_button]:h-16 [&_button]:rounded-2xl [&_button]:font-bold [&_button]:disabled:opacity-50">
+                <button onClick={() => setReporting(!reporting)} className="w-[30%] border-2 border-amber-500 bg-amber-50 text-sm text-amber-900">
+                  {reporting ? 'رجوع' : 'الطلب غير موجود'}
+                </button>
+                {reporting ? (
+                  <button onClick={() => void act(task ? 'issue' : 'missing')} className="flex-1 bg-red-700 text-lg text-white">
+                    نعم، أبلغ المشرف
+                  </button>
+                ) : (
+                  <button onClick={() => void act('collect')} className="flex-1 bg-emerald-600 text-lg text-white">
+                    {busy ? 'جاري الحفظ…' : 'أخذت الطلب من الرف'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </fieldset>
+        )}
         <ScannerPanel active={scanner.active} videoRef={scanner.videoRef} onClose={scanner.stop} />
         {zoom && <ZoomedImage url={zoom} onClose={() => setZoom(null)} />}
       </div>
