@@ -53,7 +53,9 @@ interface Order {
   totalAmount: number;
   shippingAmount: number;
   netAmount: number;
-  currency: string | null;
+  currency: string;
+  originalCurrency: string;
+  originalNetAmount: number;
   placedAt: string | null;
   campaignName: string | null;
   affiliateCommission: number | null; // New field
@@ -107,6 +109,7 @@ export default function AffiliateStatsPage() {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [unconvertedOrders, setUnconvertedOrders] = useState(0);
 
   useEffect(() => {
     if (status === 'unauthenticated') {
@@ -129,6 +132,7 @@ export default function AffiliateStatsPage() {
         setStats(data.stats);
         setStatusStats(data.statusStats);
         setRecentOrders(data.recentOrders);
+        setUnconvertedOrders(data.unconvertedOrders ?? 0);
       } else {
         setError(data.error || 'حدث خطأ في جلب البيانات');
       }
@@ -268,6 +272,14 @@ export default function AffiliateStatsPage() {
             <Button onClick={() => fetchStats()} disabled={loading} className="mt-4" variant="outline">
               إعادة المحاولة
             </Button>
+          </Alert>
+        )}
+
+        {!error && unconvertedOrders > 0 && (
+          <Alert>
+            <AlertDescription>
+              {unconvertedOrders} طلب بعملة أجنبية دون سعر صرف، ومبالغها غير محتسبة في الإجماليات.
+            </AlertDescription>
           </Alert>
         )}
 
@@ -481,12 +493,17 @@ export default function AffiliateStatsPage() {
                           {order.placedAt ? new Date(order.placedAt).toLocaleDateString('ar-SA') : '-'}
                         </TableCell>
                         <TableCell className="font-medium">
-                          {formatCurrency(order.netAmount, order.currency || 'SAR')}
+                          {formatCurrency(order.netAmount)}
+                          {order.originalCurrency !== 'SAR' && (
+                            <p className="text-xs font-normal text-muted-foreground">
+                              {formatCurrency(order.originalNetAmount, order.originalCurrency)}
+                            </p>
+                          )}
                         </TableCell>
                         <TableCell className="font-medium text-primary">
                           {order.isDelivered ? (
                             <>
-                              {formatCurrency(commission, order.currency || 'SAR')} ({order.affiliateCommission ?? 10}%)
+                              {formatCurrency(commission)} ({order.affiliateCommission ?? 10}%)
                             </>
                           ) : (
                             <span className="text-muted-foreground">بانتظار التوصيل</span>

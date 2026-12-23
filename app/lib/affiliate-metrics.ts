@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { resolveERPOrderCurrency, resolveERPSarRate } from '@/lib/erp-currency';
 
 export const AFFILIATE_TAX_RATE = 0.15;
 export const AFFILIATE_RATE_CHANGE_DATE = new Date('2026-07-24T21:00:00.000Z');
@@ -71,6 +72,66 @@ export function isDelivered(statusSlug: string | null | undefined, statusName: s
   }
   const normalizedName = statusName?.trim();
   return normalizedName === 'تم التوصيل';
+}
+
+/**
+ * SAR per one unit of the order currency, from the rate Salla stored on the order.
+ * Orders with no currency at all are SAR. Null means the order can't be converted.
+ */
+export function getOrderSarRate(currency: string | null | undefined, exchangeRate: unknown): number | null {
+  const order = { currency, exchange_rate: exchangeRate };
+  return resolveERPOrderCurrency(currency, order) ? resolveERPSarRate(currency, order) : 1;
+}
+
+export type AffiliateOrderAmounts = {
+  delivered: boolean;
+  commissionRate: number;
+  /** Commission base in SAR (base × rate = commission); 0 when the rate is 0. */
+  netAmount: number;
+  /** Commission in SAR once the order is delivered. */
+  potentialCommission: number;
+  /** Commission in SAR earned so far; 0 until delivery. */
+  earnedCommission: number;
+  originalCurrency: string;
+  /** Commission base in the order's own currency. */
+  originalNetAmount: number;
+  /** SAR per unit of the order currency; null = no rate, so the SAR amounts are 0. */
+  sarRate: number | null;
+};
+
+/** All affiliate money is reported and paid in SAR, whatever currency the customer paid in. */
+export function calculateAffiliateOrder(
+  order: {
+    totalAmount: Prisma.Decimal | number | null;
+    shippingAmount: Prisma.Decimal | number | null;
+    currency: string | null;
+    exchangeRate: unknown;
+    affiliateCommission: Prisma.Decimal | number | null;
+    placedAt: Date | null;
+    statusSlug: string | null;
+    statusName: string | null;
+  },
+  excludedItemsAmount: number | null | undefined,
+  fallbackRate?: number
+): AffiliateOrderAmounts {
+  const sarRate = getOrderSarRate(order.currency, order.exchangeRate);
+  const commissionRate = getAffiliateCommissionRate(order.placedAt, order.affiliateCommission, fallbackRate);
+  // Total, shipping and line items are all in the order currency, so convert only the result.
+  const base = calculateCommissionableNetAmount(order.totalAmount, order.shippingAmount, excludedItemsAmount);
+  const originalNetAmount = commissionRate > 0 ? base : 0;
+  const netAmount = originalNetAmount * (sarRate ?? 0);
+  const potentialCommission = netAmount * (commissionRate / 100);
+  const delivered = isDelivered(order.statusSlug, order.statusName);
+  return {
+    delivered,
+    commissionRate,
+    netAmount,
+    potentialCommission,
+    earnedCommission: delivered ? potentialCommission : 0,
+    originalCurrency: resolveERPOrderCurrency(order.currency, { exchange_rate: order.exchangeRate }) ?? 'SAR',
+    originalNetAmount,
+    sarRate,
+  };
 }
 
 const RIYADH_MONTH_OFFSET_MS = 3 * 60 * 60 * 1000;

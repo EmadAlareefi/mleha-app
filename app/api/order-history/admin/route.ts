@@ -10,6 +10,7 @@ import {
   getERPOrderSyncError,
   hasSuccessfulERPSync,
 } from '@/lib/erp-order-sync';
+import { decimalToNumber, getOrderSarRate } from '@/app/lib/affiliate-metrics';
 import { riyadhDayEnd, riyadhDayStart } from '@/app/lib/order-prep/riyadh-time';
 
 export const runtime = 'nodejs';
@@ -206,7 +207,7 @@ export async function GET(request: NextRequest) {
       ];
     }
 
-    const [orders, totalCount, amountStats, statusBreakdown, paymentMethodBreakdown] = await Promise.all([
+    const [orders, totalCount, sarAmountStats, foreignOrders, statusBreakdown, paymentMethodBreakdown] = await Promise.all([
       prisma.sallaOrder.findMany({
         where,
         orderBy: {
@@ -217,10 +218,15 @@ export async function GET(request: NextRequest) {
       }),
       prisma.sallaOrder.count({ where }),
       prisma.sallaOrder.aggregate({
-        where,
+        where: { AND: [where, { OR: [{ currency: 'SAR' }, { currency: null }] }] },
         _sum: {
           totalAmount: true,
         },
+      }),
+      // Each foreign order has its own exchange rate, so convert them one by one.
+      prisma.sallaOrder.findMany({
+        where: { AND: [where, { currency: { not: 'SAR' } }] },
+        select: { totalAmount: true, currency: true, exchangeRate: true },
       }),
       prisma.sallaOrder.groupBy({
         where,
@@ -248,7 +254,13 @@ export async function GET(request: NextRequest) {
       { completed: 0, cancelled: 0, inProgress: 0 }
     );
 
-    const totalAmount = Number(amountStats._sum.totalAmount ?? 0);
+    let unconvertedOrders = 0;
+    const totalAmount = foreignOrders.reduce((sum, order) => {
+      const rate = getOrderSarRate(order.currency, order.exchangeRate);
+      if (rate === null) unconvertedOrders += 1;
+      return sum + decimalToNumber(order.totalAmount) * (rate ?? 0);
+    }, decimalToNumber(sarAmountStats._sum.totalAmount));
+    const convertedCount = totalCount - unconvertedOrders;
 
     const stats = {
       total: totalCount,
@@ -256,7 +268,8 @@ export async function GET(request: NextRequest) {
       cancelled: categoryCounts.cancelled,
       inProgress: categoryCounts.inProgress,
       totalAmount,
-      averageAmount: totalCount > 0 ? totalAmount / totalCount : 0,
+      averageAmount: convertedCount > 0 ? totalAmount / convertedCount : 0,
+      unconvertedOrders,
     };
 
     const statusStats = statusBreakdown
@@ -279,6 +292,7 @@ export async function GET(request: NextRequest) {
       const hasSuccessfulSync = hasSuccessfulERPSync(order);
       const effectiveSyncError = getERPOrderSyncError(order);
       const shipments = serializeOrderShipments(order.rawOrder);
+      const sarRate = getOrderSarRate(order.currency, order.exchangeRate);
       const baseOrder = {
         id: order.id,
         merchantId: order.merchantId,
@@ -298,6 +312,7 @@ export async function GET(request: NextRequest) {
         shippingAmount: order.shippingAmount ? Number(order.shippingAmount) : null,
         discountAmount: order.discountAmount ? Number(order.discountAmount) : null,
         totalAmount: order.totalAmount ? Number(order.totalAmount) : null,
+        totalAmountSar: order.totalAmount && sarRate !== null ? Number(order.totalAmount) * sarRate : null,
         fulfillmentCompany: order.fulfillmentCompany,
         trackingNumber: order.trackingNumber,
         placedAt: order.placedAt?.toISOString() ?? null,

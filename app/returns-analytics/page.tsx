@@ -59,6 +59,8 @@ interface ReturnRequest {
   customerName?: string | null;
   createdAt: string;
   totalRefundAmount?: number | string | null;
+  /** SAR per one unit of the request's currency (1 for SAR). */
+  feeExchangeRate?: number | string | null;
   items: ReturnItem[];
 }
 
@@ -143,15 +145,18 @@ const getItemValue = (item: ReturnItem): number => {
   return parseAmount(item.price) * getItemQuantity(item);
 };
 
+const getSarRate = (request: ReturnRequest): number => parseAmount(request.feeExchangeRate) || 1;
+
+/** Refund value in SAR; the stored amounts are in the order's currency. */
 const getRequestRefundValue = (request: ReturnRequest): number => {
   if (request.type !== 'return') {
     return 0;
   }
   const directRefund = parseAmount(request.totalRefundAmount);
   if (directRefund > 0) {
-    return directRefund;
+    return directRefund * getSarRate(request);
   }
-  return request.items.reduce((total, item) => total + getItemValue(item), 0);
+  return request.items.reduce((total, item) => total + getItemValue(item), 0) * getSarRate(request);
 };
 
 const computeTrend = (current: number, previous: number): number => {
@@ -503,7 +508,7 @@ export default function ReturnsAnalyticsPage() {
       return request.items.map((item) => {
         const id = `${request.id}-${item.id}`;
         const sku = item.productSku?.trim() || 'غير متوفر';
-        const amount = getItemValue(item);
+        const amount = getItemValue(item) * getSarRate(request);
         const resolution =
           request.adminNotes?.trim() ||
           request.reasonDetails?.trim() ||
