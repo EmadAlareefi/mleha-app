@@ -35,6 +35,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'المبلغ المدخل غير صالح' }, { status: 400 });
     }
 
+    // The wallet balance is in SAR, so a payout in another currency would be deducted wrongly.
+    if (String(currency).trim().toUpperCase() !== 'SAR') {
+      return NextResponse.json({ error: 'تسجل الدفعات بالريال السعودي فقط' }, { status: 400 });
+    }
+
     const [affiliateExists, recorder] = await Promise.all([
       prisma.orderUser.findFirst({
         where: { id: affiliateId, affiliateName: { not: null } },
@@ -60,7 +65,7 @@ export async function POST(request: NextRequest) {
       data: {
         affiliateId,
         amount: new Prisma.Decimal(payoutAmount),
-        currency,
+        currency: 'SAR',
         status: normalizedStatus,
         reference: reference?.trim() || null,
         memo: memo?.trim() || null,

@@ -121,7 +121,9 @@ interface AffiliateRecord {
     statusSlug: string | null;
     statusName: string | null;
     netAmount: number;
-    currency: string | null;
+    currency: string;
+    originalCurrency: string;
+    originalNetAmount: number;
     commissionAmount: number;
     isDelivered: boolean;
   }[];
@@ -132,6 +134,7 @@ interface AffiliateManagementResponse {
   summary: AffiliateManagementSummary;
   affiliates: AffiliateRecord[];
   reports: AffiliateMonthlyReport[];
+  unconvertedOrders: string[];
   generatedAt: string;
 }
 
@@ -455,6 +458,14 @@ export default function AffiliateManagementPage() {
         {error && (
           <Alert variant="destructive">
             <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        {!!data?.unconvertedOrders?.length && (
+          <Alert variant="destructive">
+            <AlertDescription>
+              طلبات بعملة أجنبية دون سعر صرف، ومبالغها غير محتسبة في الإجماليات: {data.unconvertedOrders.join('، ')}
+            </AlertDescription>
           </Alert>
         )}
 
@@ -882,8 +893,15 @@ export default function AffiliateManagementPage() {
                           {order.statusName || order.statusSlug || 'غير معروف'}
                         </Badge>
                       </TableCell>
-                      <TableCell>{formatCurrency(order.netAmount, order.currency ?? CURRENCY)}</TableCell>
-                      <TableCell>{formatCurrency(order.commissionAmount, order.currency ?? CURRENCY)}</TableCell>
+                      <TableCell>
+                        {formatCurrency(order.netAmount)}
+                        {order.originalCurrency !== CURRENCY && (
+                          <p className="text-xs text-gray-500">
+                            {formatCurrency(order.originalNetAmount, order.originalCurrency)}
+                          </p>
+                        )}
+                      </TableCell>
+                      <TableCell>{formatCurrency(order.commissionAmount)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

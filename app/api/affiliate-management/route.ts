@@ -3,11 +3,10 @@ import { prisma } from '@/lib/prisma';
 import { log } from '@/app/lib/logger';
 import { normalizeAffiliateName, sanitizeAffiliateName } from '@/lib/affiliate';
 import {
-  calculateCommissionableNetAmount,
+  calculateAffiliateOrder,
   getAffiliateCommissionRate,
   getMonthKey,
   getMonthLabel,
-  isDelivered,
 } from '@/app/lib/affiliate-metrics';
 import { getExcludedNationalDayAmounts } from '@/app/lib/affiliate-category-commission';
 import { loadAffiliateOrderItems } from '@/app/lib/affiliate-order-items';
@@ -115,7 +114,9 @@ interface AffiliateRecord {
     statusSlug: string | null;
     statusName: string | null;
     netAmount: number;
-    currency: string | null;
+    currency: string;
+    originalCurrency: string;
+    originalNetAmount: number;
     commissionAmount: number;
     isDelivered: boolean;
   }[];
@@ -126,6 +127,8 @@ interface AffiliateManagementResponse {
   summary: AffiliateManagementSummary;
   affiliates: AffiliateRecord[];
   reports: AffiliateMonthlyReport[];
+  /** Foreign orders with no exchange rate: counted, but left out of every amount. */
+  unconvertedOrders: string[];
   generatedAt: string;
 }
 
@@ -220,6 +223,7 @@ export async function GET(request: NextRequest) {
         },
         affiliates: [],
         reports: [],
+        unconvertedOrders: [],
         generatedAt: new Date().toISOString(),
       } satisfies AffiliateManagementResponse);
     }
@@ -256,6 +260,7 @@ export async function GET(request: NextRequest) {
       placedAt: Date | null;
       campaignName: string | null;
       currency: string | null;
+      exchangeRate: Prisma.JsonValue;
       affiliateCommission: Prisma.Decimal | number | null;
     }> = [];
 
@@ -274,6 +279,7 @@ export async function GET(request: NextRequest) {
           placedAt: true,
           campaignName: true,
           currency: true,
+          exchangeRate: true,
           affiliateCommission: true,
         },
         orderBy: { placedAt: 'desc' },
@@ -379,6 +385,7 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    const unconvertedOrders: string[] = [];
     for (const order of orders) {
       const normalizedAffiliateName = normalizeAffiliateName(order.campaignName);
       if (!normalizedAffiliateName) {
@@ -389,22 +396,18 @@ export async function GET(request: NextRequest) {
         continue;
       }
 
-      const commissionableNetAmount = calculateCommissionableNetAmount(
-        order.totalAmount,
-        order.shippingAmount,
-        excludedNationalDayAmounts.get(order.id)
-      );
-      const commissionRate = getAffiliateCommissionRate(
-        order.placedAt,
-        order.affiliateCommission,
-        bucket.meta.commissionRate
-      );
-      const potentialCommission = commissionableNetAmount * (commissionRate / 100);
-      const delivered = isDelivered(order.statusSlug, order.statusName);
-      const realizedCommission = delivered ? potentialCommission : 0;
-      // "netSales"/"netAmount" carry the commission base (amount × rate = commission), not raw
-      // net sales: zero-rate orders are left out, and totals only count delivered orders.
-      const netAmount = commissionRate > 0 ? commissionableNetAmount : 0;
+      // "netSales"/"netAmount" carry the commission base (amount × rate = commission) in SAR, not
+      // raw net sales: zero-rate orders are left out, and totals only count delivered orders.
+      const {
+        delivered,
+        netAmount,
+        potentialCommission,
+        earnedCommission: realizedCommission,
+        originalCurrency,
+        originalNetAmount,
+        sarRate,
+      } = calculateAffiliateOrder(order, excludedNationalDayAmounts.get(order.id), bucket.meta.commissionRate);
+      if (sarRate === null) unconvertedOrders.push(order.orderNumber ?? order.orderId);
       const deliveredBase = delivered ? netAmount : 0;
 
       bucket.totalOrders += 1;
@@ -418,7 +421,9 @@ export async function GET(request: NextRequest) {
         statusSlug: order.statusSlug,
         statusName: order.statusName,
         netAmount,
-        currency: order.currency,
+        currency: CURRENCY,
+        originalCurrency,
+        originalNetAmount,
         commissionAmount: realizedCommission,
         isDelivered: delivered,
       });
@@ -643,6 +648,7 @@ export async function GET(request: NextRequest) {
       summary,
       affiliates: responseAffiliates,
       reports,
+      unconvertedOrders,
       generatedAt: generatedAt.toISOString(),
     };
 

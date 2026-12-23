@@ -60,6 +60,7 @@ interface OrderRecord {
   shippingAmount: number | null;
   discountAmount: number | null;
   totalAmount: number | null;
+  totalAmountSar: number | null;
   customerId: string | null;
   customerName: string | null;
   customerMobile: string | null;
@@ -89,6 +90,7 @@ interface Stats {
   inProgress: number;
   totalAmount: number;
   averageAmount: number;
+  unconvertedOrders: number;
 }
 
 interface StatusStats {
@@ -362,6 +364,7 @@ export default function OrderReportsPage() {
           'طريقة الدفع': order.paymentMethod ? translatePaymentMethod(order.paymentMethod) : '',
           'القيمة الإجمالية': order.totalAmount ?? '',
           'العملة': order.currency ?? '',
+          'القيمة بالريال': order.totalAmountSar === null ? '' : Math.round(order.totalAmountSar * 100) / 100,
           'اسم العميل': !isAccountant ? order.customerName ?? '' : '',
           'جوال العميل': !isAccountant ? order.customerMobile ?? '' : '',
           'المدينة': !isAccountant ? order.customerCity ?? '' : '',
@@ -487,6 +490,9 @@ export default function OrderReportsPage() {
               <div className="text-2xl font-bold text-purple-600 flex items-center gap-2">
                 {formatCurrencyValue(stats.totalAmount)}
               </div>
+              {stats.unconvertedOrders > 0 && (
+                <p className="text-xs text-red-600">لا يشمل {stats.unconvertedOrders} طلب دون سعر صرف</p>
+              )}
             </Card>
             <Card className="p-4">
               <div className="text-sm text-gray-600">متوسط قيمة الطلب</div>
@@ -789,6 +795,9 @@ export default function OrderReportsPage() {
                         <div className="text-lg font-bold text-gray-900 flex items-center gap-2">
                           <span>{formatCurrencyValue(order.totalAmount, order.currency)}</span>
                         </div>
+                        {order.currency && order.currency !== 'SAR' && order.totalAmountSar !== null && (
+                          <div className="text-sm text-gray-600">{formatCurrencyValue(order.totalAmountSar)}</div>
+                        )}
                         {order.paymentStatus && (
                           <div className="flex items-center gap-2 text-sm text-gray-600">
                             <CreditCard className="h-4 w-4" />

@@ -6,10 +6,8 @@ import { authOptions } from '@/app/lib/auth';
 import { Prisma } from '@prisma/client';
 import { normalizeAffiliateName, sanitizeAffiliateName } from '@/lib/affiliate';
 import {
-  calculateCommissionableNetAmount,
+  calculateAffiliateOrder,
   decimalToNumber,
-  getAffiliateCommissionRate,
-  isDelivered,
 } from '@/app/lib/affiliate-metrics';
 import { getExcludedNationalDayAmounts } from '@/app/lib/affiliate-category-commission';
 import { loadAffiliateOrderItems } from '@/app/lib/affiliate-order-items';
@@ -67,6 +65,8 @@ export async function GET(request: NextRequest) {
           orderId: true,
           totalAmount: true,
           shippingAmount: true,
+          currency: true,
+          exchangeRate: true,
           affiliateCommission: true,
           placedAt: true,
           statusSlug: true,
@@ -85,6 +85,7 @@ export async function GET(request: NextRequest) {
           statusName: true,
           totalAmount: true,
           currency: true,
+          exchangeRate: true,
           placedAt: true,
           campaignName: true,
           shippingAmount: true,
@@ -111,23 +112,20 @@ export async function GET(request: NextRequest) {
     let totalSales = 0;
     let totalCommissionEarned = 0;
     let commissionEligibleCount = 0;
+    let unconvertedOrders = 0;
 
     for (const order of ordersForStats) {
-      const commissionableNetAmount = calculateCommissionableNetAmount(
-        order.totalAmount,
-        order.shippingAmount,
-        excludedNationalDayAmounts.get(order.id)
-      );
-      const commissionRate = getAffiliateCommissionRate(order.placedAt, order.affiliateCommission);
-      const eligibleForCommission = isDelivered(order.statusSlug, order.statusName);
-      // Report the commission base (amount × rate = commission), not raw net sales.
-      const netAmount = commissionRate > 0 ? commissionableNetAmount : 0;
-      if (eligibleForCommission) {
-        totalSales += netAmount;
-      }
-      const commissionEarned = eligibleForCommission ? commissionableNetAmount * (commissionRate / 100) : 0;
+      // Report the commission base in SAR (amount × rate = commission), not raw net sales.
+      const {
+        delivered,
+        netAmount,
+        earnedCommission: commissionEarned,
+        sarRate,
+      } = calculateAffiliateOrder(order, excludedNationalDayAmounts.get(order.id));
+      if (sarRate === null) unconvertedOrders += 1;
 
-      if (eligibleForCommission) {
+      if (delivered) {
+        totalSales += netAmount;
         totalCommissionEarned += commissionEarned;
         commissionEligibleCount += 1;
       }
@@ -155,27 +153,24 @@ export async function GET(request: NextRequest) {
       .sort((a, b) => b.count - a.count);
 
     // Get recent orders (last 10)
-    const recentOrders = recentOrdersRaw.map(order => {
-      const totalAmount = decimalToNumber(order.totalAmount);
-      const shippingAmount = decimalToNumber(order.shippingAmount);
-      const commissionableNetAmount = calculateCommissionableNetAmount(
-        order.totalAmount,
-        order.shippingAmount,
+    const recentOrders = recentOrdersRaw.map(({ exchangeRate, ...order }) => {
+      const amounts = calculateAffiliateOrder(
+        { ...order, exchangeRate },
         excludedNationalDayAmounts.get(order.id)
       );
-      const commissionRate = getAffiliateCommissionRate(order.placedAt, order.affiliateCommission);
-      const netAmount = commissionRate > 0 ? commissionableNetAmount : 0;
-      const eligibleForCommission = isDelivered(order.statusSlug, order.statusName);
-      const commissionAmount = eligibleForCommission ? commissionableNetAmount * (commissionRate / 100) : 0;
+      const toSar = (value: Prisma.Decimal | null) => decimalToNumber(value) * (amounts.sarRate ?? 0);
       return {
         ...order,
         placedAt: order.placedAt?.toISOString(),
-        totalAmount,
-        shippingAmount,
-        netAmount,
-        isDelivered: eligibleForCommission,
-        commissionAmount,
-        affiliateCommission: commissionRate,
+        totalAmount: toSar(order.totalAmount),
+        shippingAmount: toSar(order.shippingAmount),
+        netAmount: amounts.netAmount,
+        currency: 'SAR',
+        originalCurrency: amounts.originalCurrency,
+        originalNetAmount: amounts.originalNetAmount,
+        isDelivered: amounts.delivered,
+        commissionAmount: amounts.earnedCommission,
+        affiliateCommission: amounts.commissionRate,
       };
     });
 
@@ -190,6 +185,7 @@ export async function GET(request: NextRequest) {
       },
       statusStats,
       recentOrders,
+      unconvertedOrders,
       affiliateName: sanitizeAffiliateName(affiliateNameRaw),
     });
 
