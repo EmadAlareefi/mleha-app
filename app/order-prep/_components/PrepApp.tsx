@@ -264,8 +264,11 @@ export default function PrepApp({
         view={view}
         block={setShelfBlocked}
         refresh={runtime.sendHeartbeat}
-        claim={(packing || state.phase === 'empty') && !view?.order.highPriority && !progress &&
-          !problemOpen && !confirm && !scanner.active && !state.undo && !state.queue.length}
+        turn={
+          (packing || state.phase === 'empty') && !view?.order.highPriority && !progress && !problemOpen && !confirm && !scanner.active
+            ? (view?.assignmentId ?? 'idle')
+            : null
+        }
       />
       <TopBar
         current={packing ? view : null}

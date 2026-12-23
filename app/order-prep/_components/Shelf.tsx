@@ -140,12 +140,17 @@ export function ShelfBoard({ requestId, orderId }: { requestId?: string; orderId
 
 export function ShelfGate({
   view,
-  claim,
+  turn,
   block,
   refresh,
 }: {
   view: PrepAssignmentView | null;
-  claim: boolean;
+  /**
+   * The point in the packer's work where a reservation may be handed out: the
+   * order that just appeared, 'idle' when there is none, null when they are busy.
+   * A reservation is its own turn between two orders, so each order gets one check.
+   */
+  turn: string | null;
   block: (b: boolean) => void;
   refresh: () => Promise<void>;
 }) {
@@ -158,6 +163,7 @@ export function ShelfGate({
   const lock = useRef(false);
   const polling = useRef<Promise<void> | null>(null);
   const pollFailures = useRef(0);
+  const offered = useRef<string | null>(null);
   const pickup = view?.order.shelfNumber && received !== view.assignmentId ? view : null;
   const visible = !!(task || pickup);
   useEffect(() => block(visible), [visible, block]);
@@ -199,7 +205,9 @@ export function ShelfGate({
       let finished = () => {};
       polling.current = new Promise((resolve) => (finished = resolve));
       try {
+        const claim = turn !== null && (turn === 'idle' || offered.current !== turn);
         const result = await post({ action: 'poll', claim });
+        if (claim) offered.current = turn;
         if (alive) {
           pollFailures.current = 0;
           set(result);
@@ -220,7 +228,7 @@ export function ShelfGate({
       alive = false;
       clearInterval(id);
     };
-  }, [claim, pickup, task]);
+  }, [turn, pickup, task]);
   const restock = task?.state === 'restock';
   const printed = task?.state === 'printed';
   // A packer who scans the shelf label anyway still collects the order.
