@@ -6,8 +6,7 @@ import { log } from '@/app/lib/logger';
 import { requireBoardUser, requirePrepUser } from '@/app/lib/order-prep/route-auth';
 import { buildOrderForClaim, handOffShelfOrder, loadQueueContext } from '@/app/lib/order-prep/queue';
 import { merchant, syncShelf } from '@/app/lib/order-prep/shelf';
-import { shelfComplete, shelfConfirm, shelfLabelMatches, shelfLabelTyped, shelfScan } from '@/app/lib/order-prep/shelf-rules';
-import type { PrepItem } from '@/app/lib/order-prep/types';
+import { shelfLabelMatches } from '@/app/lib/order-prep/shelf-rules';
 import type { Prisma } from '@prisma/client';
 
 export async function GET(req: Request) {
@@ -48,12 +47,9 @@ type Body = {
   code?: string;
   version?: string;
   claim?: boolean;
-  index?: number;
-  /** `code` was typed from the label, not scanned. */
-  typed?: boolean;
 };
 
-async function handle({ action = '', orderId, code, version, claim, index, typed }: Body) {
+async function handle({ action = '', orderId, code, version, claim }: Body) {
   const admin = ['reset', 'resume'].includes(action);
   const auth = admin ? await requireBoardUser() : await requirePrepUser();
   if ('response' in auth) return auth.response;
@@ -67,7 +63,6 @@ async function handle({ action = '', orderId, code, version, claim, index, typed
       // Without a message the phone's copy is out of date, and it reloads the task.
       const fail = (message?: string) =>
         Response.json({ message: message ?? 'تغيرت حالة الحجز', stale: !message }, { status: 409 });
-      const labelOk = (number: string) => (typed ? shelfLabelTyped(number, code) : shelfLabelMatches(number, code));
       const own = { merchantId: merchant, owner, state: { in: ['picking', 'printed', 'restock'] } };
       const active = await db.findFirst({ where: own });
       if (action === 'poll' && (active || !claim)) return Response.json(active ?? null);
@@ -107,7 +102,7 @@ async function handle({ action = '', orderId, code, version, claim, index, typed
           return update({ state: 'issue', owner: null }, true);
         }
         // One tap is enough; a label that was scanned anyway must be this order's.
-        if (code !== undefined && !labelOk(row.number)) return fail('رقم الملصق غير مطابق لهذا الطلب');
+        if (code !== undefined && !shelfLabelMatches(row.number, code)) return fail('رقم الملصق غير مطابق لهذا الطلب');
         return update({ state: 'collected', collectedAt: new Date(), owner }, true);
       }
       if (version !== row.updatedAt.toISOString()) return fail();
@@ -128,21 +123,9 @@ async function handle({ action = '', orderId, code, version, claim, index, typed
       if (row.state === 'restock' && action === 'returned') return update({ state: 'closed', owner: null }, true);
       if (!['picking', 'printed'].includes(row.state)) return fail();
       if (action === 'issue') return update({ state: 'issue', owner: null }, true);
-      const items = row.items as unknown as PrepItem[];
-      const checks = row.checks as Record<number, number>;
-      if (action === 'scan' && typeof code === 'string') {
-        const result = shelfScan(items, checks, code);
-        if (!result) return fail('القطعة غير مطابقة أو تم مسحها مسبقاً');
-        return update({ checks: result });
-      }
-      if (action === 'confirm') {
-        const result = shelfConfirm(items, checks, index);
-        if (!result) return fail('تم تأكيد هذه القطعة مسبقاً');
-        return update({ checks: result });
-      }
-      if (!shelfComplete(items, checks)) return fail('أكّد جميع القطع أولاً');
       if (action === 'printed') return update({ state: 'printed' });
-      if (action === 'store' && context && row.state === 'printed' && labelOk(row.number)) {
+      // The packer labels the package and taps done; nothing is scanned or typed.
+      if (action === 'store' && context && row.state === 'printed') {
         const request = await tx.returnRequest.findUnique({
           where: { id: row.requestId },
           select: { exchangeOrderReleasedAt: true, exchangeOrderHoldActive: true },
@@ -155,7 +138,7 @@ async function handle({ action = '', orderId, code, version, claim, index, typed
         if (released) await handOffShelfOrder(tx, context, { id: owner, name: user.name }, row.orderId);
         return result;
       }
-      return fail('رقم الملصق غير مطابق لهذا الطلب');
+      return fail('اطبع ملصق الطلب أولاً');
     },
     // Same limits as the prep queue: this waits on the same lock.
     { maxWait: 15_000, timeout: 30_000 },
