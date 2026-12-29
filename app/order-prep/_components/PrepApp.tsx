@@ -11,6 +11,7 @@ import type { ScanMode } from '@/app/lib/order-prep/settings';
 import { cn } from '@/lib/utils';
 import { feedback } from './feedback';
 import { OrderView } from './OrderView';
+import { IncompleteShelf } from './IncompleteShelf';
 import { ProblemSheet } from './ProblemSheet';
 import { ScannerPanel } from './ScannerPanel';
 import { StartScreen } from './StartScreen';
@@ -47,10 +48,12 @@ export default function PrepApp({
   initialState,
   scanMode,
   userId,
+  holdIncomplete,
 }: {
   initialState: PrepState | null;
   scanMode: ScanMode;
   userId: string;
+  holdIncomplete: boolean;
 }) {
   const [state, dispatch] = useReducer(prepReducer, initialState, initialPrepState);
   const runtime = usePrepRuntime(state, dispatch, userId);
@@ -60,7 +63,9 @@ export default function PrepApp({
   const [cameraSupported, setCameraSupported] = useState(false);
   useEffect(() => setCameraSupported(isCameraScanSupported()), []);
 
-  const [shelfBlocked, setShelfBlocked] = useState(false);
+  const [exchangeBlocked, setExchangeBlocked] = useState(false);
+  const [incompleteBlocked, setIncompleteBlocked] = useState(false);
+  const shelfBlocked = exchangeBlocked || incompleteBlocked;
   const view = state.current;
   const progress = view ? state.progress[view.assignmentId] : undefined;
   const checkable = view ? needsItemChecks(view) : false;
@@ -262,13 +267,20 @@ export default function PrepApp({
     <div className="flex min-h-dvh flex-col bg-background">
       <ShelfGate
         view={view}
-        block={setShelfBlocked}
+        block={setExchangeBlocked}
         refresh={runtime.sendHeartbeat}
         turn={
           (packing || state.phase === 'empty') && !view?.order.highPriority && !progress && !problemOpen && !confirm && !scanner.active
             ? (view?.assignmentId ?? 'idle')
             : null
         }
+      />
+      <IncompleteShelf
+        block={setIncompleteBlocked}
+        refresh={runtime.sendHeartbeat}
+        // Asks again as soon as a report has been sent, and between two orders.
+        trigger={`${view?.assignmentId ?? 'idle'}:${state.queue.length}`}
+        free={!exchangeBlocked && !progress && !problemOpen && !confirm && !scanner.active && !view?.order.highPriority}
       />
       <TopBar
         current={packing ? view : null}
@@ -393,6 +405,7 @@ export default function PrepApp({
       <ProblemSheet
         open={problemOpen}
         view={view}
+        holdIncomplete={holdIncomplete}
         onClose={() => setProblemOpen(false)}
         onSubmit={handleProblem}
         onReturnToQueue={() => {

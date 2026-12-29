@@ -319,6 +319,13 @@ export default function LiveDashboardClient({ scope = 'full' }: { scope?: LiveSc
   const allPills = [
     { label: 'عالقة', value: stuck.data ? stuck.data.items.length - stuck.data.heldCount : null, hot: stuckCritical > 0 },
     { label: 'استثناءات', value: board.data?.exceptions.length ?? null, hot: false },
+    {
+      label: 'غير مكتملة',
+      value: board.data?.shortages.held ?? null,
+      hot: (board.data?.shortages.late ?? 0) + (board.data?.shortages.escalated ?? 0) > 0,
+    },
+    { label: 'نواقص متأخرة', value: board.data?.shortages.late ?? null, hot: (board.data?.shortages.late ?? 0) > 0 },
+    { label: 'تأجيل متكرر', value: board.data?.shortages.escalated ?? null, hot: (board.data?.shortages.escalated ?? 0) > 0 },
     { label: 'مزامنة معلّقة', value: board.data?.pendingSync.count ?? null, hot: (board.data?.pendingSync.count ?? 0) > 20 },
     {
       label: 'أعطال شحن',

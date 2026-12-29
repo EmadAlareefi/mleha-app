@@ -1,3 +1,4 @@
+import { captureSupplementShipment } from '@/app/lib/shortages/supplement';
 import { normalizePhoneWithDialCode } from "@/app/lib/phone";
 import { sendWhatsAppTemplate, sendWhatsAppText } from "@/app/lib/zoko";
 import { env } from "@/app/lib/env";
@@ -272,6 +273,19 @@ async function maybePrintShipmentLabelFromStatus(
       referenceId,
       merchantId,
     });
+    return;
+  }
+
+  if (
+    await captureSupplementShipment({
+      merchantId,
+      orderId: resolvedOrderId,
+      shipmentId: shipmentInfo.id,
+      tracking: trackingNumberValue,
+      labelUrl: shipmentUrl,
+      courier: shippingCompany,
+    })
+  ) {
     return;
   }
 
@@ -734,7 +748,17 @@ export async function process_salla_shipment_created(data: AnyObj, meta?: Webhoo
 
   if (isDirectShipment && merchantId && orderId) {
     const outbound = extractJourneyShipment(order, data);
-    if (outbound.labelUrl) {
+    const supplementary =
+      Boolean(outbound.labelUrl) &&
+      (await captureSupplementShipment({
+        merchantId,
+        orderId,
+        shipmentId: data?.id,
+        tracking: outbound.trackingNumber,
+        labelUrl: outbound.labelUrl,
+        courier: outbound.carrier,
+      }));
+    if (outbound.labelUrl && !supplementary) {
       const shipmentStatus = String(data?.status?.slug ?? data?.status ?? "created");
       await prisma.sallaShipment.upsert({
         where: { merchantId_orderId: { merchantId, orderId } },

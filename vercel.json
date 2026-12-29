@@ -60,6 +60,10 @@
       "schedule": "20 * * * *"
     },
     {
+      "path": "/api/shortages/worker",
+      "schedule": "*/15 * * * *"
+    },
+    {
       "path": "/api/shipping-info/worker",
       "schedule": "*/15 * * * *"
     }

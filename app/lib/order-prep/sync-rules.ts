@@ -14,6 +14,8 @@ const REVIEW_IDS = [
   String(STATUS_IDS.UNDER_REVIEW),
   String(STATUS_IDS.UNDER_REVIEW_X4),
   String(STATUS_IDS.UNDER_REVIEW_A),
+  // Orders held for missing pieces (app/lib/shortages).
+  String(STATUS_IDS.UNDER_REVIEW_RESERVATION),
 ];
 
 /** Live statuses from which each kind of change may be written. */

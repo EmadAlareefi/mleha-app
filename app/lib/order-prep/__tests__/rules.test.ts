@@ -131,3 +131,12 @@ test('request parsing drops malformed input', () => {
     [{ index: 0, reason: 'not_found', sku: 'A', name: null }],
   );
 });
+
+test('with the shortage cycle on, any missing piece holds the whole order', () => {
+  const hold = { holdIncomplete: true };
+  assert.equal(decideProblemOutcome(1, [problem(0, 'not_found')], hold), 'hold');
+  assert.equal(decideProblemOutcome(3, [problem(1, 'not_found')], hold), 'hold');
+  assert.equal(decideProblemOutcome(3, [problem(1, 'damaged'), problem(2, 'coming_soon')], hold), 'hold');
+  assert.equal(decideProblemOutcome(3, [problem(1, 'not_found'), problem(2, 'other')], hold), 'review');
+  assert.equal(decideProblemOutcome(3, [], hold), null);
+});

@@ -70,6 +70,8 @@ const PUBLIC_PATHS = [
   '/api/expenses/sync-invoices',
   // Shipment problem detector: Vercel Cron, guarded by CRON_SECRET in the route.
   '/api/complaints/shipments/detect',
+  // Shortage cycle worker: Vercel Cron, guarded by CRON_SECRET in the route.
+  '/api/shortages/worker',
   '/salla/webhook',
   '/logo.png',
   '/manifest.webmanifest',
@@ -127,6 +129,8 @@ const SERVICE_PATHS = new Map<ServiceKey, RegExp[]>([
     'order-shortages',
     [/^\/order-shortages(\/.*)?$/, /^\/api\/order-prep\/unavailable-items(\/.*)?$/],
   ],
+  ['shortage-sourcing', [/^\/order-shortages(\/.*)?$/, /^\/api\/shortages\/sourcing\/?$/]],
+  ['shortage-decisions', [/^\/shortage-decisions(\/.*)?$/, /^\/api\/shortages\/decisions\/?$/]],
   [
     'order-shipping',
     [

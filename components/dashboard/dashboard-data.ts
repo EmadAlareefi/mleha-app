@@ -110,6 +110,8 @@ const categoryLabels = Object.fromEntries(
 const serviceCategoryMap: Partial<Record<ServiceKey, DashboardCategoryId>> = {
   'order-prep': 'orders',
   'order-shortages': 'orders',
+  'shortage-sourcing': 'orders',
+  'shortage-decisions': 'orders',
   'order-shipping': 'orders',
   'admin-order-prep': 'orders',
   'shipping-board': 'orders',
@@ -167,6 +169,8 @@ const serviceCategoryMap: Partial<Record<ServiceKey, DashboardCategoryId>> = {
 const serviceIconMap: Partial<Record<ServiceKey, LucideIcon>> = {
   'order-prep': ClipboardList,
   'order-shortages': AlertTriangle,
+  'shortage-sourcing': PackageSearch,
+  'shortage-decisions': ClipboardCheck,
   'order-shipping': Truck,
   'admin-order-prep': Warehouse,
   'shipping-board': Truck,

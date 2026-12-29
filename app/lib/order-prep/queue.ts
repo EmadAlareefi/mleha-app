@@ -31,6 +31,8 @@ import {
 } from './priority-rules';
 import { NEW_ORDER_STATUS_ID } from './sync-rules';
 import { loadLastStops, type StopReason } from './stop-reason';
+import { STATUS_IDS } from '@/SALLA_ORDER_STATUSES';
+import { applyCaseToPrep, findOpenCase, openCase, settlePacked, type HeldBack } from '@/app/lib/shortages/cases';
 import type {
   ActionError,
   ItemCheck,
@@ -97,7 +99,8 @@ function isUniqueViolation(error: unknown): boolean {
  * not waiting for its customer to complete the shipping info (ShippingInfoRequest).
  * A replacement order the returns app created waits until its release trigger
  * (inspection or carrier pickup, a returns setting) is met (exchangeOrderHoldActive) — the Salla hold status alone can lag the
- * payment webhook by a few seconds. Fully covered replacements stay "pending
+ * payment webhook by a few seconds. An order held for missing pieces
+ * (ShortageCase) stays out until it is complete or R decided. Fully covered replacements stay "pending
  * payment" in Salla, so released ones are let through that filter. Orders
  * placed with a test coupon (Settings page) are left out entirely.
  */
@@ -135,6 +138,10 @@ function eligibleWhere(ctx: QueueContext): Prisma.Sql {
     AND NOT EXISTS (
       SELECT 1 FROM "ShippingInfoRequest" si
       WHERE si."merchantId" = s."merchantId" AND si."orderId" = s."orderId" AND si."holdActive" = true
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM "ShortageCase" sc
+      WHERE sc."merchantId" = s."merchantId" AND sc."orderId" = s."orderId" AND sc."holdActive" = true
     )
     AND NOT (s."orderId" = ANY(${ctx.violatorIds}::text[]))
     ${excludeTestCouponSql('s', ctx.testCoupons ?? [])}
@@ -255,7 +262,8 @@ export async function buildOrderForClaim(tx: Tx, orderId: string, ctx: Pick<Queu
     prep.shelfNumber = shelf.number;
     prep.items = prep.items.map(item => ({ ...item, location: 'رف الاستبدال', locationNote: shelf.number }));
   }
-  return { order, prep };
+  const shortage = await findOpenCase(tx, orderId);
+  return { order, prep: shortage?.state === 'releasing' ? applyCaseToPrep(prep, shortage) : prep };
 }
 
 async function createClaim(
@@ -443,28 +451,41 @@ export async function withCustomerHold<T>(
   }
 }
 
-function withItemChecks(orderData: Prisma.JsonValue, checks: ItemCheck[], shortages: ProblemItem[]) {
+/** `heldBack`: pieces R left for a later shipment; the shipping station shows them as not in the parcel. */
+function withItemChecks(orderData: Prisma.JsonValue, checks: ItemCheck[], shortages: ProblemItem[], heldBack: HeldBack[] = []) {
   const base = orderData && typeof orderData === 'object' && !Array.isArray(orderData) ? (orderData as Record<string, unknown>) : {};
   const short = new Set(shortages.map((item) => item.index));
   const recordedAt = new Date().toISOString();
+  const rawItems = Array.isArray(base.items) ? (base.items as Array<{ id?: unknown }>) : [];
+  const later = heldBack
+    .map((entry) => ({ ...entry, index: rawItems.findIndex((item) => String(item?.id ?? '') === entry.itemId) }))
+    .filter((entry) => entry.index >= 0 && !checks.some((check) => check.index === entry.index));
   return {
     ...base,
     prepItemChecks: checks,
     // Same shape the old page wrote, for readers of prepItemStatuses.
-    prepItemStatuses: checks.map((check) => ({
-      index: check.index,
-      sku: check.sku,
-      normalizedSku: check.sku ? check.sku.trim().toUpperCase() : null,
-      status: short.has(check.index) ? 'unavailable' : 'ready',
+    prepItemStatuses: [
+      ...checks.map((check) => ({ index: check.index, sku: check.sku, status: short.has(check.index) ? 'unavailable' : 'ready' })),
+      ...later.map((entry) => ({ index: entry.index, sku: entry.sku, status: 'unavailable' })),
+    ].map((entry) => ({
+      ...entry,
+      normalizedSku: entry.sku ? entry.sku.trim().toUpperCase() : null,
       name: null,
       recordedAt,
     })),
   } as Prisma.InputJsonValue;
 }
 
-async function recordShortages(tx: Tx, user: PrepUser, orderId: string, orderNumber: string, items: ProblemItem[]) {
+async function recordShortages(
+  tx: Tx,
+  user: PrepUser,
+  orderId: string,
+  orderNumber: string,
+  items: ProblemItem[],
+  options: { comingSoon?: boolean } = {},
+) {
   for (const item of items) {
-    if (item.reason !== 'not_found' && item.reason !== 'damaged') continue;
+    if (item.reason !== 'not_found' && item.reason !== 'damaged' && !(options.comingSoon && item.reason === 'coming_soon')) continue;
     const sku = item.sku?.trim();
     if (!sku) continue;
     const normalizedSku = sku.toUpperCase();
@@ -542,6 +563,8 @@ export async function completeAssignment(
     const shortages = input.shortages ?? [];
     const orderNumber = row.orderNumber || row.orderReference || row.orderId;
 
+    const packedItems = ((row.orderData as { prep?: PrepOrder } | null)?.prep?.items ?? []) as PrepOrder['items'];
+    const heldBack = await settlePacked(tx, row.orderId, packedItems, user);
     await tx.orderPrepAssignment.update({
       where: { id: row.id },
       data: {
@@ -550,7 +573,7 @@ export async function completeAssignment(
         startedAt: row.startedAt ?? now,
         leaseExpiresAt: null,
         scanMethod: input.scanMethod,
-        orderData: withItemChecks(row.orderData, input.itemChecks, shortages),
+        orderData: withItemChecks(row.orderData, input.itemChecks, shortages, heldBack),
       },
     });
     if (shortages.length > 0) {
@@ -595,7 +618,8 @@ export async function reportProblem(
   const itemCount =
     (previewData.prep as PrepOrder | undefined)?.items?.length ??
     (Array.isArray(previewData.items) ? previewData.items.length : input.items.length);
-  const outcome = decideProblemOutcome(itemCount, input.items);
+  const { holdIncomplete } = await getPrepSettings();
+  const outcome = decideProblemOutcome(itemCount, input.items, { holdIncomplete });
   if (!outcome) {
     return { ok: false, status: 400, error: { code: 'invalid', message: 'حدد المنتج وسبب المشكلة' } };
   }
@@ -620,12 +644,52 @@ export async function reportProblem(
     if (row && !ACTIVE_STATUSES.includes(row.status as PrepSlotStatus)) {
       return conflict('حالة الطلب لا تسمح بتسجيل مشكلة');
     }
+    if (!row && outcome === 'hold') {
+      // The first try went through but its answer was lost: nothing more to do.
+      const held = await findOpenCase(tx, input.orderId);
+      if (held?.holdActive && held.reportedById === user.id) return { ok: true, syncJobIds: [] } as ActionResult;
+    }
     if (!row && !(await isOrderFree(tx, ctx, input.orderId))) {
       return conflict('الطلب لم يعد متاحاً (أُلغي أو تغيّرت حالته أو أخذه زميل)');
     }
 
     const orderNumber = row?.orderNumber || row?.orderReference || input.orderId;
     const note = buildProblemNote(orderNumber, input.items, input.note);
+
+    if (outcome === 'hold') {
+      const data = (row?.orderData ?? null) as { prep?: PrepOrder } | null;
+      const built = data?.prep ? null : await buildOrderForClaim(tx, input.orderId, ctx);
+      const prep = data?.prep ?? built?.prep;
+      if (!prep || !input.items.every((problem) => prep.items.some((item) => item.index === problem.index))) {
+        return conflict('تغيّرت منتجات الطلب. حدّث الصفحة وحاول مرة أخرى');
+      }
+      await recordShortages(tx, user, input.orderId, orderNumber, input.items, { comingSoon: true });
+      await openCase(tx, user, {
+        orderId: input.orderId,
+        orderNumber,
+        placedAt: prep.placedAt ? new Date(prep.placedAt) : null,
+        items: prep.items,
+        problems: input.items,
+        note: input.note,
+      });
+      if (row) await tx.orderPrepAssignment.delete({ where: { id: row.id } });
+      await tx.orderAssignment.deleteMany({ where: { merchantId: MERCHANT_ID, orderId: input.orderId } });
+      const holdJob = await tx.orderPrepSallaSync.create({
+        data: {
+          merchantId: MERCHANT_ID,
+          orderId: input.orderId,
+          orderNumber,
+          kind: 'exception',
+          targetStatusId: STATUS_IDS.UNDER_REVIEW_RESERVATION,
+          note,
+          createdById: user.id,
+          createdByName: user.name,
+        },
+      });
+      await fillSlots(tx, user, ctx, { exclude: [input.orderId] });
+      return { ok: true, syncJobIds: [holdJob.id] } as ActionResult;
+    }
+
     const targetStatusId = outcomeTargetStatusId(outcome);
 
     await recordShortages(tx, user, input.orderId, orderNumber, input.items);

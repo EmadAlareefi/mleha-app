@@ -43,6 +43,7 @@ export const APP_PAGE_SEGMENTS: ReadonlySet<string> = new Set([
   'order-reports',
   'order-shipping',
   'order-shortages',
+  'shortage-decisions',
   'order-users-management',
   'printer-settings',
   'promo-monitor',

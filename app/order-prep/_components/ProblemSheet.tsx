@@ -16,31 +16,42 @@ const REASONS: ProblemReason[] = ['not_found', 'damaged', 'coming_soon', 'other'
 export function ProblemSheet({
   open,
   view,
+  holdIncomplete,
   onClose,
   onSubmit,
   onReturnToQueue,
 }: {
   open: boolean;
   view: PrepAssignmentView | null;
+  /** Shortage cycle on: an incomplete order is held, never shipped short. */
+  holdIncomplete: boolean;
   onClose: () => void;
   onSubmit: (items: ProblemItem[], note: string | null) => void;
   onReturnToQueue: () => void;
 }) {
   const items = useMemo(() => view?.order.items ?? [], [view]);
   const [reasons, setReasons] = useState<Record<number, ProblemReason>>({});
+  const [missing, setMissing] = useState<Record<number, number>>({});
   const [note, setNote] = useState('');
 
   useEffect(() => {
     if (!open) return;
     // A single-line order needs no item choice: the line is the problem.
     setReasons(items.length === 1 ? { [items[0].index]: 'not_found' } : {});
+    setMissing({});
     setNote('');
   }, [open, items]);
 
   const problems: ProblemItem[] = items
     .filter((item) => reasons[item.index])
-    .map((item) => ({ index: item.index, sku: item.sku, name: item.name, reason: reasons[item.index] }));
-  const outcome = decideProblemOutcome(items.length, problems);
+    .map((item) => ({
+      index: item.index,
+      sku: item.sku,
+      name: item.name,
+      reason: reasons[item.index],
+      ...(holdIncomplete ? { quantity: missing[item.index] ?? item.quantity } : {}),
+    }));
+  const outcome = decideProblemOutcome(items.length, problems, { holdIncomplete });
   // Only "Other" needs words: the other reasons already say what is wrong
   // (the X4 note lists each item with its reason).
   const needsNote = problems.some((item) => item.reason === 'other');
@@ -93,6 +104,26 @@ export function ProblemSheet({
                     </button>
                   ))}
                 </div>
+                {holdIncomplete && selected && item.quantity > 1 && (
+                  <div className="mt-3">
+                    <p className="mb-1.5 text-sm font-bold">كم قطعة ناقصة من {item.quantity}؟</p>
+                    <div className="flex flex-wrap gap-2">
+                      {Array.from({ length: item.quantity }, (_, index) => index + 1).map((count) => (
+                        <button
+                          key={count}
+                          type="button"
+                          onClick={() => setMissing((prev) => ({ ...prev, [item.index]: count }))}
+                          className={cn(
+                            'h-12 min-w-12 rounded-lg border px-3 text-lg font-bold',
+                            (missing[item.index] ?? item.quantity) === count ? 'border-amber-600 bg-amber-500 text-white' : 'bg-background',
+                          )}
+                        >
+                          {count}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}

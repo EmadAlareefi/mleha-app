@@ -171,16 +171,18 @@ export const productionEngineDeps: EngineDeps = {
   refund: refundTransaction,
 
   async autoRefundedSince(since) {
+    // One daily cap for customer changes and shortage refunds together.
+    const where = {
+      refundStatus: { in: ['requested', 'refunded', 'unknown'] },
+      refundTransactionId: { not: null },
+      updatedAt: { gte: since },
+    };
+    const shortages = await prisma.shortageCase.aggregate({ _sum: { refundAmount: true }, where: { ...where, refundCurrency: 'SAR' } });
     const sum = await prisma.customerOrderChange.aggregate({
       _sum: { refundAmount: true },
-      where: {
-        refundStatus: { in: ['requested', 'refunded', 'unknown'] },
-        refundTransactionId: { not: null },
-        currency: 'SAR',
-        updatedAt: { gte: since },
-      },
+      where: { ...where, currency: 'SAR' },
     });
-    return Number(sum._sum.refundAmount ?? 0);
+    return Number(sum._sum.refundAmount ?? 0) + Number(shortages._sum.refundAmount ?? 0);
   },
 };
 

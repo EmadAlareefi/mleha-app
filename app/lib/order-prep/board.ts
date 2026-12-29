@@ -1,3 +1,4 @@
+import { loadShortageCounts, type ShortageCounts } from '@/app/lib/shortages/view';
 import { prisma } from '@/lib/prisma';
 import { log } from '@/app/lib/logger';
 import { MERCHANT_ID, getQueueStats } from './queue';
@@ -54,13 +55,14 @@ export type BoardData = {
   syncIssues: BoardSyncIssue[];
   pendingSync: { count: number; oldestAt: string | null };
   settings: PrepSettings;
+  shortages: ShortageCounts;
   generatedAt: string;
 };
 
 export async function getBoardData(): Promise<BoardData> {
   const dayStart = riyadhStartOfDayUtc();
   const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
-  const [stats, active, completedToday, packedLastHour, escalations, syncIssues, pending, settings] = await Promise.all([
+  const [stats, active, completedToday, packedLastHour, escalations, syncIssues, pending, settings, shortages] = await Promise.all([
     getQueueStats(),
     prisma.orderPrepAssignment.findMany({
       where: { merchantId: MERCHANT_ID, status: { in: ['assigned', 'preparing'] } },
@@ -90,6 +92,7 @@ export async function getBoardData(): Promise<BoardData> {
       _min: { createdAt: true },
     }),
     getPrepSettings(),
+    loadShortageCounts(),
   ]);
 
   const escalationJobs = escalations.length
@@ -171,6 +174,7 @@ export async function getBoardData(): Promise<BoardData> {
     })),
     pendingSync: { count: pending._count._all, oldestAt: pending._min.createdAt?.toISOString() ?? null },
     settings,
+    shortages,
     generatedAt: new Date().toISOString(),
   };
 }

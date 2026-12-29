@@ -9,7 +9,7 @@ import { log } from '@/app/lib/logger';
 export const runtime = 'nodejs';
 
 const MERCHANT_ID = process.env.NEXT_PUBLIC_MERCHANT_ID || '1696031053';
-const REQUIRED_SERVICES = ['order-prep', 'order-shortages'] as const;
+const REQUIRED_SERVICES = ['order-prep', 'order-shortages', 'shortage-sourcing'] as const;
 
 const normalizeSku = (value: unknown): string => {
   if (value === null || value === undefined) return '';

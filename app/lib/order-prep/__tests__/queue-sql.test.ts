@@ -89,6 +89,13 @@ test('an international order waiting for its shipping info never reaches a packe
   assert.match(buildStatsSql(ctx()).text.replace(/\s+/g, ' '), clause);
 });
 
+test('an order held for missing pieces never reaches a packer', () => {
+  const clause =
+    /AND NOT EXISTS \( SELECT 1 FROM "ShortageCase" sc WHERE sc\."merchantId" = s\."merchantId" AND sc\."orderId" = s\."orderId" AND sc\."holdActive" = true \)/;
+  assert.match(buildPickSql(ctx(), { limit: 1 }).text.replace(/\s+/g, ' '), clause);
+  assert.match(buildStatsSql(ctx()).text.replace(/\s+/g, ' '), clause);
+});
+
 test('test coupons keep their orders out of the pick and the stats', () => {
   const none = buildPickSql(ctx(), { limit: 1 });
   assert.ok(!none.text.includes('jsonb_array_elements'));

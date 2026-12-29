@@ -22,10 +22,14 @@ export type PrepItem = {
   location: string | null;
   locationNote: string | null;
   productId: string | null;
+  /** Salla option value ids of the variant (absent on claims made before they were kept). */
+  valueIds?: string[];
 };
 
 export type PrepOrder = {
   shelfNumber?: string;
+  /** Set when the order was held for missing pieces and came back (app/lib/shortages). */
+  shortageNote?: string;
   orderId: string;
   orderNumber: string;
   /** ISO instant the order was placed (UTC). */
@@ -88,6 +92,8 @@ export type ProblemItem = {
   sku: string | null;
   name: string | null;
   reason: ProblemReason;
+  /** Units affected; the whole line when absent. */
+  quantity?: number;
 };
 
 export type ActionError = {

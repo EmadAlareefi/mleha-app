@@ -24,7 +24,7 @@ export function SettingsView({
   canManageShipping: boolean;
   busy: string | null;
   /** Only the fields this view edits: queue order and campaign mode live on the «الأولويات» tab. */
-  onSavePrep: (patch: Pick<PrepSettings, 'scanMode' | 'leaseMinutes'>) => Promise<boolean>;
+  onSavePrep: (patch: Pick<PrepSettings, 'scanMode' | 'leaseMinutes'> | Pick<PrepSettings, 'holdIncomplete'>) => Promise<boolean>;
   onShippingSetting: (patch: Partial<ShippingBoardData['settings']>) => void;
 }) {
   const [draft, setDraft] = useState<PrepSettings | null>(null);
@@ -61,6 +61,15 @@ export function SettingsView({
                   className={field}
                 />
               </label>
+            </div>
+            <div className="mt-4">
+              <Switch
+                label="حجز الطلبات غير المكتملة"
+                hint="لا يُشحن طلب ناقص قبل وصول القطعة أو قرار العميلة. الإيقاف لا يؤثر على الطلبات المحجوزة حالياً."
+                value={board?.settings.holdIncomplete ?? false}
+                disabled={!board || busy === 'settings'}
+                onChange={(value) => void onSavePrep({ holdIncomplete: value })}
+              />
             </div>
             <p className="mt-3 text-xs text-[var(--lv-muted)]">ترتيب الطابور ووضع الحملة انتقلا إلى تبويب «الأولويات».</p>
             <div className="mt-4 flex gap-2">

@@ -3,6 +3,7 @@ import { hasServiceAccess } from '@/app/lib/service-access';
 import { serviceDefinitions, type ServiceKey } from '@/app/lib/service-definitions';
 import { getQueueStats, MERCHANT_ID } from '@/app/lib/order-prep/queue';
 import { getCompanyBacklog } from '@/app/lib/shipping/board';
+import { loadShortageCounts } from '@/app/lib/shortages/view';
 import { log } from '@/app/lib/logger';
 
 /**
@@ -44,6 +45,8 @@ const NEW_SERVICES: Partial<Record<ServiceKey, string>> = {
   'international-orders': '2026-12-02T00:00:00Z',
   complaints: '2026-12-15T00:00:00Z',
   'international-analytics': '2026-12-22T00:00:00Z',
+  'shortage-sourcing': '2026-12-29T00:00:00Z',
+  'shortage-decisions': '2026-12-29T00:00:00Z',
 };
 const NEW_SERVICE_DAYS = 21;
 const NEWS_WINDOW_DAYS = 30;
@@ -91,6 +94,8 @@ function shippingBacklog() {
   });
 }
 
+const shortageCounts = () => sharedValue('shortage-counts', loadShortageCounts);
+
 const ACTIVE_DELIVERY_STATUSES = ['assigned', 'picked_up', 'in_transit'];
 
 const WORK: WorkSpec[] = [
@@ -123,6 +128,21 @@ const WORK: WorkSpec[] = [
     label: 'نواقص لم تُحل',
     tone: 'danger',
     count: () => prisma.orderPrepUnavailableItem.count({ where: { resolvedAt: null } }),
+  },
+  {
+    key: 'shortage-sourcing',
+    label: 'قطع ناقصة تحتاج موعد توفر',
+    tone: 'danger',
+    count: async () => (await shortageCounts()).toSource,
+  },
+  {
+    key: 'shortage-decisions',
+    label: 'طلبات غير مكتملة تحتاج قراراً أو إجراء',
+    tone: 'danger',
+    count: async () => {
+      const counts = await shortageCounts();
+      return counts.toDecide + counts.staff;
+    },
   },
   {
     key: 'international-orders',

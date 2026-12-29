@@ -17,6 +17,8 @@ export type PrepSettings = {
   promoAgingHours: number;
   scanMode: ScanMode;
   leaseMinutes: number;
+  /** Shortage cycle: hold incomplete orders instead of shipping what was found. */
+  holdIncomplete: boolean;
 };
 
 export const PREP_SETTING_KEYS = {
@@ -24,6 +26,7 @@ export const PREP_SETTING_KEYS = {
   promoAgingHours: 'order_prep.promo_aging_hours',
   scanMode: 'order_prep.scan_mode',
   leaseMinutes: 'order_prep.lease_minutes',
+  holdIncomplete: 'shortages.enabled',
 } as const;
 
 export const DEFAULT_PREP_SETTINGS: PrepSettings = {
@@ -31,6 +34,7 @@ export const DEFAULT_PREP_SETTINGS: PrepSettings = {
   promoAgingHours: 48,
   scanMode: 'optional',
   leaseMinutes: 15,
+  holdIncomplete: false,
 };
 
 const clampInt = (raw: string | undefined, fallback: number, min: number, max: number) => {
@@ -48,6 +52,7 @@ export function parsePrepSettings(values: Record<string, string | undefined>): P
     promoAgingHours: clampInt(values[PREP_SETTING_KEYS.promoAgingHours], DEFAULT_PREP_SETTINGS.promoAgingHours, 1, 24 * 30),
     scanMode: scan === 'required' || scan === 'off' ? scan : 'optional',
     leaseMinutes: clampInt(values[PREP_SETTING_KEYS.leaseMinutes], DEFAULT_PREP_SETTINGS.leaseMinutes, 3, 120),
+    holdIncomplete: values[PREP_SETTING_KEYS.holdIncomplete] === 'true',
   };
 }
 
@@ -64,6 +69,7 @@ export function sanitizePrepSettingsPatch(patch: Record<string, unknown>): Parti
   if (Number.isInteger(hours) && hours >= 1 && hours <= 24 * 30) result.promoAgingHours = hours;
   const lease = Number(patch.leaseMinutes);
   if (Number.isInteger(lease) && lease >= 3 && lease <= 120) result.leaseMinutes = lease;
+  if (typeof patch.holdIncomplete === 'boolean') result.holdIncomplete = patch.holdIncomplete;
   return result;
 }
 

@@ -20,6 +20,7 @@ import {
 import { extractAppliedCouponCodes } from '@/app/lib/returns/exchange-order';
 import { detectInternationalOrder } from '@/app/lib/order-destination';
 import { CUSTOMER_HOLD_MESSAGE, isOrderHeldByCustomer } from '@/app/lib/order-manage/hold';
+import { SHORTAGE_HOLD_MESSAGE, isOrderHeldForShortage } from '@/app/lib/shortages/hold';
 import { normalizePhoneWithDialCode } from '@/app/lib/phone';
 
 const SHIPPING_PRINTER_OVERRIDES: Record<string, number> = {
@@ -262,6 +263,9 @@ export async function POST(request: NextRequest) {
     }
     if (await isOrderHeldByCustomer(String(body.merchantId), String(order.id))) {
       return NextResponse.json({ success: false, code: 'customer_hold', error: CUSTOMER_HOLD_MESSAGE }, { status: 409 });
+    }
+    if (await isOrderHeldForShortage(String(body.merchantId), String(order.id))) {
+      return NextResponse.json({ success: false, code: 'shortage_hold', error: SHORTAGE_HOLD_MESSAGE }, { status: 409 });
     }
 
     // Extract shipping information

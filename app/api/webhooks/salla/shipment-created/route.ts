@@ -1,3 +1,4 @@
+import { captureSupplementShipment } from '@/app/lib/shortages/supplement';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import {
@@ -159,6 +160,21 @@ export async function POST(request: NextRequest) {
         { success: false, error: 'Missing order identifier' },
         { status: 400 }
       );
+    }
+
+    // The second waybill of an incomplete order must not replace the first one.
+    if (
+      !isReturnShipment &&
+      (await captureSupplementShipment({
+        merchantId,
+        orderId: resolvedOrderId,
+        shipmentId: shipmentInfo.id,
+        tracking: trackingNumberValue,
+        labelUrl: shipmentUrl,
+        courier: shippingCompany,
+      }))
+    ) {
+      return NextResponse.json({ success: true, message: 'supplementary_shipment' });
     }
 
     let storedShipment: any = null;

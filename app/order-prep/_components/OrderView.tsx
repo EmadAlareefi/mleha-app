@@ -56,6 +56,10 @@ export function OrderView({
 
       <Flags view={view} />
 
+      {order.shortageNote && (
+        <div className="rounded-xl border-2 border-violet-500 bg-violet-50 px-3 py-2 text-base font-bold text-violet-900">{order.shortageNote}</div>
+      )}
+
       {sharedSku && (
         <div className="rounded-xl border-2 border-amber-400 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-900">
           نفس الموديل بأكثر من مقاس في هذا الطلب — انتبه للمقاس.

@@ -43,12 +43,19 @@ export function parseProblemItems(raw: unknown): ProblemItem[] {
   const seen = new Set<number>();
   return raw
     .slice(0, 100)
-    .map((entry) => {
+    .map((entry): ProblemItem | null => {
       const index = int((entry as any)?.index);
       const reason = (entry as any)?.reason;
       if (index === null || !isProblemReason(reason) || seen.has(index)) return null;
       seen.add(index);
-      return { index, reason, sku: str((entry as any)?.sku, 120), name: str((entry as any)?.name, 200) } satisfies ProblemItem;
+      const quantity = int((entry as any)?.quantity);
+      return {
+        index,
+        reason,
+        sku: str((entry as any)?.sku, 120),
+        name: str((entry as any)?.name, 200),
+        ...(quantity ? { quantity } : {}),
+      } satisfies ProblemItem;
     })
     .filter((entry): entry is ProblemItem => entry !== null);
 }

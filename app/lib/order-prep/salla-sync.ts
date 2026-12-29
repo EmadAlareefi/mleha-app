@@ -30,6 +30,7 @@ const TARGET_LABELS: Record<number, string> = {
   [SUB_STATUSES.IN_PROGRESS_INTERNATIONAL.id]: SUB_STATUSES.IN_PROGRESS_INTERNATIONAL.name,
   [STATUS_IDS.UNDER_REVIEW_X4]: 'غير متوفر (ارجاع مبلغ)',
   [STATUS_IDS.UNDER_REVIEW]: 'تحت المراجعة',
+  [STATUS_IDS.UNDER_REVIEW_RESERVATION]: 'تحت المراجعة حجز قطع',
   [STATUS_IDS.NEW_ORDER]: 'طلب جديد',
 };
 

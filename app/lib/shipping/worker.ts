@@ -2,6 +2,7 @@ import type { ShippingTask } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { log } from '@/app/lib/logger';
 import { CUSTOMER_HOLD_MESSAGE, isOrderHeldByCustomer } from '@/app/lib/order-manage/hold';
+import { SHORTAGE_HOLD_MESSAGE, isOrderHeldForShortage } from '@/app/lib/shortages/hold';
 import { fetchLiveOrder, refreshMirrorFromLive } from '@/app/lib/order-prep/salla-live';
 import {
   SALLA_CREATED_METHODS,
@@ -216,6 +217,7 @@ export async function processShippingTask(taskId: string, options: { force?: boo
       if (doNotShip) return block(task, 'الطلب موقوف عن الشحن (لا تشحن)');
       if (await findOrderTestCoupon(task.merchantId, task.orderId)) return block(task, TEST_ORDER_MESSAGE);
       if (await isOrderHeldByCustomer(task.merchantId, task.orderId)) return block(task, CUSTOMER_HOLD_MESSAGE);
+      if (await isOrderHeldForShortage(task.merchantId, task.orderId)) return block(task, SHORTAGE_HOLD_MESSAGE);
 
       if (task.method === 'international') {
         const decision = await internationalShipDecision(task.merchantId, task.orderId);

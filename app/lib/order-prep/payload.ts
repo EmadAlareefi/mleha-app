@@ -17,6 +17,14 @@ import type { PrepItem, PrepOrder } from './types';
 
 type AnyRecord = Record<string, any>;
 
+/** Option value ids of the line's variant: the only thing that tells sizes of one SKU apart. */
+function optionValueIds(item: AnyRecord): string[] {
+  return (Array.isArray(item?.options) ? item.options : [])
+    .map((option: any) => (isPlainObject(option?.value) ? option.value.id : null))
+    .filter((id: unknown) => id !== null && id !== undefined && id !== '')
+    .map(String);
+}
+
 export type LocationRecord = {
   sku: string;
   productId: string | null;
@@ -199,6 +207,7 @@ export function buildPrepOrder(input: BuildPrepOrderInput): PrepOrder {
             location: location?.location?.trim() || null,
             locationNote: location?.notes?.trim() || null,
             productId,
+            valueIds: optionValueIds(item),
           };
         })
       : (input.storedItems ?? []).map((item, index) => {

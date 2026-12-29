@@ -4,6 +4,7 @@ import { sallaMakeRequest } from '@/app/lib/salla-oauth';
 import { log } from '@/app/lib/logger';
 import { detectInternationalOrder } from '@/app/lib/order-destination';
 import { CUSTOMER_HOLD_MESSAGE, isOrderHeldByCustomer } from '@/app/lib/order-manage/hold';
+import { SHORTAGE_HOLD_MESSAGE, isOrderHeldForShortage } from '@/app/lib/shortages/hold';
 
 export const runtime = 'nodejs';
 
@@ -162,6 +163,9 @@ export async function POST(request: NextRequest) {
     }
     if (await isOrderHeldByCustomer(resolvedMerchantId, String(targetOrderIdValue))) {
       return NextResponse.json({ success: false, code: 'customer_hold', error: CUSTOMER_HOLD_MESSAGE }, { status: 409 });
+    }
+    if (await isOrderHeldForShortage(resolvedMerchantId, String(targetOrderIdValue))) {
+      return NextResponse.json({ success: false, code: 'shortage_hold', error: SHORTAGE_HOLD_MESSAGE }, { status: 409 });
     }
 
     // Use Salla's orders/actions API to create shipping policy

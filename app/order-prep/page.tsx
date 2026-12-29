@@ -39,5 +39,5 @@ export default async function OrderPrepPage() {
   }
 
   const initialState = await getStateForUser(orderUser.id).catch(() => null);
-  return <PrepApp initialState={initialState} scanMode={settings.scanMode} userId={orderUser.id} />;
+  return <PrepApp initialState={initialState} scanMode={settings.scanMode} userId={orderUser.id} holdIncomplete={settings.holdIncomplete} />;
 }
