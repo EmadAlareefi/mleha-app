@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
-import { lockPrepQueue } from '@/app/lib/order-prep/claim-lock';
+import { productionEngineDeps } from '@/app/lib/order-manage/engine-deps';
+import { liveLines } from '@/app/lib/order-manage/items';
 import type { PrepItem } from '@/app/lib/order-prep/types';
 import {
   MERCHANT_ID,
@@ -14,6 +15,8 @@ import {
   type Actor,
   type CaseWithLines,
 } from './cases';
+import { creditFields } from './erp-credit';
+import { inLock } from './lock';
 import {
   ALLOCATABLE_CASE_STATES,
   DECISION_LABELS,
@@ -33,15 +36,8 @@ export type ActionResult =
   | { ok: true; message?: string; jobIds: string[]; execute?: string }
   | { ok: false; message: string; stale?: boolean };
 
-const TX = { maxWait: 15_000, timeout: 30_000 } as const;
 const STALE: ActionResult = { ok: false, stale: true, message: 'تغيّرت حالة الطلب. تم تحديث الصفحة' };
 const fail = (message: string): ActionResult => ({ ok: false, message });
-
-export const inLock = <T>(work: (tx: Tx) => Promise<T>): Promise<T> =>
-  prisma.$transaction(async (tx) => {
-    await lockPrepQueue(tx, MERCHANT_ID);
-    return work(tx);
-  }, TX);
 
 /** Runs `work` on the case only if it is still the version the page showed. */
 const onCase = (caseId: string, version: number, work: (tx: Tx, row: CaseWithLines) => Promise<ActionResult>) =>
@@ -159,7 +155,13 @@ export function resolveStaff(caseId: string, version: number, done: boolean, act
       if (missing === 0) continue;
       await tx.shortageLine.update({
         where: { id: line.id },
-        data: { state: 'refunded', removal: 'done', stockFix: 'pending', stockFixQuantity: missing },
+        data: {
+          state: 'refunded',
+          removal: 'done',
+          stockFix: 'pending',
+          stockFixQuantity: missing,
+          ...(await creditFields(tx, row, line, missing, row.decisionAt ?? row.createdAt)),
+        },
       });
     }
     const saved = await saveCase(tx, row, manualRefund, { action: 'staff_done', by: actor.name });
@@ -170,6 +172,13 @@ export function resolveStaff(caseId: string, version: number, done: boolean, act
 export function markRefunded(caseId: string, version: number, actor: Actor): Promise<ActionResult> {
   return onCase(caseId, version, async (tx, row) => {
     if (!['manual', 'failed', 'unknown'].includes(row.refundStatus)) return STALE;
+    // Pieces a person removed in Salla: the sale may have been invoiced before or after that.
+    for (const line of row.lines.filter((entry) => entry.erpCredit === 'awaiting')) {
+      await tx.shortageLine.update({
+        where: { id: line.id },
+        data: await creditFields(tx, row, line, line.erpCreditQuantity, row.closedAt ?? row.createdAt),
+      });
+    }
     await saveCase(tx, row, { refundStatus: 'refunded', refundedAt: new Date(), refundError: null }, { action: 'refund_marked', by: actor.name });
     return { ok: true, jobIds: [], message: 'سُجّل الاسترجاع' };
   });
@@ -223,7 +232,13 @@ export function shipSupplement(
  * The rest already shipped and the customer no longer waits. The order may be
  * invoiced by now, so the piece is removed and refunded in Salla by a person.
  */
-export function refundSupplement(caseId: string, version: number, actor: Actor): Promise<ActionResult> {
+export async function refundSupplement(caseId: string, version: number, actor: Actor): Promise<ActionResult> {
+  // The price is read while the piece is still in the order; the ERP credit note needs it.
+  const open = await prisma.shortageCase.findUnique({ where: { id: caseId }, select: { merchantId: true, orderId: true } });
+  if (!open) return STALE;
+  const live = await productionEngineDeps.fetchLive(open.merchantId, open.orderId);
+  if (live.kind !== 'ok') return fail('تعذر قراءة الطلب من سلة. حاول مرة أخرى بعد قليل');
+  const prices = new Map(liveLines(live.detail).map((line) => [line.id, line.unitPrice]));
   return onCase(caseId, version, async (tx, row) => {
     if (row.state !== 'supplement' || row.supplementState === 'shipped') return STALE;
     const jobIds: string[] = [];
@@ -242,7 +257,15 @@ export function refundSupplement(caseId: string, version: number, actor: Actor):
     );
     for (const line of row.lines) {
       if (['refunded', 'cancelled', 'shipped'].includes(line.state)) continue;
-      await tx.shortageLine.update({ where: { id: line.id }, data: { state: 'refunded' } });
+      await tx.shortageLine.update({
+        where: { id: line.id },
+        data: {
+          state: 'refunded',
+          refundUnitPrice: prices.get(line.itemId) ?? null,
+          erpCredit: 'awaiting',
+          erpCreditQuantity: line.quantityMissing,
+        },
+      });
       if (line.quantityAllocated > 0) {
         const freed = await allocatePieces(tx, { ...identityOf(line), quantity: line.quantityAllocated, source: 'freed' }, actor);
         jobIds.push(...freed.jobIds);

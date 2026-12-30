@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
+import { getAuditUser } from '@/app/lib/audit';
 import { hasServiceAccess } from '@/app/lib/service-access';
+import { settleShortageCredit } from '@/app/lib/shortages/erp-credit';
 import {
   InvoicesAndRefundInvoicesError,
   refreshSallaInvoicesAndOrders,
@@ -79,6 +81,20 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const audit = getAuditUser(session!.user as any);
+    const actor = { id: audit.id, name: audit.name || 'المحاسب' };
+
+    if (action === 'settle-shortage-credit') {
+      const caseId = typeof body?.shortageCaseId === 'string' ? body.shortageCaseId.trim() : '';
+      if (!caseId || (body.outcome !== 'recorded' && body.outcome !== 'retry')) {
+        return NextResponse.json({ error: 'طلب غير صالح' }, { status: 400 });
+      }
+      const settled = await settleShortageCredit(caseId, body.outcome, actor);
+      return settled.ok
+        ? NextResponse.json({ success: true, message: settled.message })
+        : NextResponse.json({ error: settled.message }, { status: 409 });
+    }
+
     const queueType =
       body?.queueType === 'order'
         ? 'order'
@@ -114,7 +130,11 @@ export async function POST(request: NextRequest) {
               typeof body?.returnRequestId === 'string' && body.returnRequestId.trim()
                 ? body.returnRequestId.trim()
                 : undefined,
-          })
+            shortageCaseId:
+              typeof body?.shortageCaseId === 'string' && body.shortageCaseId.trim()
+                ? body.shortageCaseId.trim()
+                : undefined,
+          }, actor)
         : await syncInvoicesAndRefundInvoicesItem({
             queueType,
             id: typeof body?.id === 'string' && body.id.trim() ? body.id.trim() : undefined,
@@ -126,7 +146,7 @@ export async function POST(request: NextRequest) {
               typeof body?.orderNumber === 'string' && body.orderNumber.trim()
                 ? body.orderNumber.trim()
                 : undefined,
-          });
+          }, actor);
 
     return NextResponse.json({
       success: true,

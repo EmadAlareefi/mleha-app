@@ -4,7 +4,7 @@ import { processSyncJobsNow } from '@/app/lib/order-prep/salla-sync';
 import { MERCHANT_ID, closeCancelled, findCase, queueRequeue, saveCase, settleCase, type Actor } from './cases';
 import { fixStock, runRefund } from './execute';
 import { ALLOCATABLE_CASE_STATES, isLate } from './rules';
-import { inLock } from './service';
+import { inLock } from './lock';
 
 /**
  * Cron, every 15 minutes. Runs even with the switch off, so open cases still

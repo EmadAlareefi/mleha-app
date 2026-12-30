@@ -1,4 +1,4 @@
-import type { Prisma, ShortageLine } from '@prisma/client';
+import { Prisma, type ShortageLine } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { log } from '@/app/lib/logger';
 import { STATUS_IDS } from '@/SALLA_ORDER_STATUSES';
@@ -14,6 +14,7 @@ import { sallaMakeRequest } from '@/app/lib/salla-oauth';
 import { decrementSallaStock } from '@/app/lib/salla-stock';
 import { SallaCallError, callSalla, roundMoney } from '@/app/lib/salla-transactions';
 import { closeCancelled, findCase, releaseCase, saveCase, type Actor, type CaseWithLines } from './cases';
+import { creditFields } from './erp-credit';
 import { isComplete, unfilled } from './rules';
 
 /**
@@ -96,23 +97,28 @@ async function refundMissing(row: CaseWithLines, actor: Actor): Promise<ExecuteR
 
   // Everything is worked out before the first write.
   const lines = liveLines(live.detail);
-  const plan: Array<{ line: ShortageLine; missing: number; method: 'PUT' | 'DELETE'; body?: unknown }> = [];
+  const plan: Array<{ line: ShortageLine; missing: number; unitPrice: number; method: 'PUT' | 'DELETE'; body?: unknown }> = [];
   for (const line of row.lines) {
     const missing = unfilled(line);
     if (missing === 0) continue;
     const target = lines.find((entry) => entry.id === line.itemId);
     if (!target || target.quantity < missing) return giveBack(row, `القطعة «${line.name}» تغيّرت في سلة. راجع الطلب`);
     if (target.quantity === missing) {
-      plan.push({ line, missing, method: 'DELETE' });
+      plan.push({ line, missing, unitPrice: target.unitPrice, method: 'DELETE' });
       continue;
     }
     const product = await loadProduct(row.merchantId, target.productId).catch(() => null);
     const options = product ? lineOptions(product.options, target.valueIds) : null;
     if (!options) return giveBack(row, `تعذر قراءة خيارات «${line.name}» من سلة`);
-    plan.push({ line, missing, method: 'PUT', body: { quantity: target.quantity - missing, options } });
+    plan.push({ line, missing, unitPrice: target.unitPrice, method: 'PUT', body: { quantity: target.quantity - missing, options } });
   }
   if (plan.length === 0) return giveBack(row, 'لا توجد قطع ناقصة لاسترجاعها');
 
+  // Kept for the ERP credit note: Salla forgets the price once the piece is gone.
+  for (const op of plan) {
+    await prisma.shortageLine.update({ where: { id: op.line.id }, data: { refundUnitPrice: op.unitPrice } });
+  }
+  const startedAt = new Date();
   let written = 0;
   for (const op of plan) {
     await prisma.shortageLine.update({ where: { id: op.line.id }, data: { removal: 'requested' } });
@@ -125,10 +131,11 @@ async function refundMissing(row: CaseWithLines, actor: Actor): Promise<ExecuteR
       return toStaff(row, `حذف «${op.line.name}» من سلة: ${message}`);
     }
     written += 1;
+    const credit = await creditFields(prisma, row, { ...op.line, refundUnitPrice: new Prisma.Decimal(op.unitPrice) }, op.missing, startedAt);
     // Salla put the piece back on sale, but it does not exist.
     await prisma.shortageLine.update({
       where: { id: op.line.id },
-      data: { removal: 'done', state: 'refunded', stockFix: 'pending', stockFixQuantity: op.missing, stockFixError: null },
+      data: { removal: 'done', state: 'refunded', stockFix: 'pending', stockFixQuantity: op.missing, stockFixError: null, ...credit },
     });
   }
 

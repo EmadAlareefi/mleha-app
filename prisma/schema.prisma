@@ -2971,6 +2971,16 @@ model ShortageLine {
   stockFix           String       @default("none")
   stockFixQuantity   Int          @default(0)
   stockFixError      String?      @db.Text
+  /// What the customer paid for one unit (order currency, incl. VAT), read before the removal.
+  refundUnitPrice    Decimal?     @db.Decimal(12, 2)
+  /// ERP credit note, see shortages/erp-credit-rules.ts: none | awaiting | not_needed |
+  /// needed | check | posting | unknown | posted | dismissed
+  erpCredit          String       @default("none")
+  /// Units still to be credited.
+  erpCreditQuantity  Int          @default(0)
+  erpCreditInvoiceId String?
+  erpCreditError     String?      @db.Text
+  erpCreditAt        DateTime?
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
 
@@ -2978,6 +2988,7 @@ model ShortageLine {
   @@index([variantKey, state])
   @@index([state, expectedAt])
   @@index([stockFix])
+  @@index([erpCredit])
 }
 
 /// Pieces that arrived for waiting orders, and which orders they went to.

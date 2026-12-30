@@ -32,6 +32,8 @@ import {
 } from '@/lib/refund-status';
 import { riyadhDayEnd, riyadhDayStart } from '@/app/lib/order-prep/riyadh-time';
 import { getRequestCreditAmounts, isCreditedPiece } from '@/lib/returns/erp-credit';
+import type { Actor } from '@/app/lib/shortages/cases';
+import { hasShortageCredit, listShortageCredits, sendShortageCredit } from '@/app/lib/shortages/erp-credit';
 
 export type PendingERPOrderRowStatus = 'ready' | 'error' | 'synced' | 'internal-transfer';
 export type PendingERPRefundRowStatus = 'ready' | 'error' | 'waiting';
@@ -87,6 +89,10 @@ export type PendingERPRefundRow = {
   refundSourceLabel: string;
   // Set on rows that only retry a failed return-fee invoice.
   returnRequestId: string | null;
+  // Set on rows that credit a missing piece refunded by the shortage cycle.
+  shortageCaseId?: string;
+  // The last attempt may have reached ERP: resend only after a person checked.
+  shortageUnclear?: boolean;
   erpSyncedAt: string | null;
   erpSyncError: string | null;
   erpSyncAttempts: number;
@@ -880,6 +886,44 @@ async function listPendingReturnFeeRows(): Promise<PendingERPRefundRow[]> {
   });
 }
 
+/** Missing pieces refunded after the sale went to ERP. They have no return request. */
+async function listShortageCreditRows(): Promise<PendingERPRefundRow[]> {
+  return (await listShortageCredits()).map(({ row, order, plan }) => ({
+    id: `shortage:${row.id}`,
+    merchantId: row.merchantId,
+    orderRecordId: order?.id ?? null,
+    orderId: row.orderId,
+    orderNumber: row.orderNumber || order?.orderNumber || null,
+    orderStatusSlug: order?.statusSlug ?? null,
+    orderStatusName: order?.statusName ?? null,
+    paymentStatus: order?.paymentStatus ?? null,
+    paymentMethod: order?.paymentMethod ?? null,
+    currency: order?.currency ?? null,
+    totalAmount: plan.total,
+    customerName: order?.customerName ?? null,
+    customerMobile: order?.customerMobile ?? null,
+    placedAt: order?.placedAt?.toISOString() ?? null,
+    refundInvoiceRecordId: null,
+    refundInvoiceId: null,
+    refundInvoiceNumber: null,
+    refundInvoiceStatus: null,
+    refundInvoicePaymentStatus: null,
+    refundInvoiceIssueDate: null,
+    refundSource: 'order',
+    refundSourceLabel: 'قطعة غير متوفرة',
+    returnRequestId: null,
+    shortageCaseId: row.id,
+    shortageUnclear: plan.unclear,
+    erpSyncedAt: null,
+    erpSyncError: null,
+    erpSyncAttempts: 0,
+    queueStatus: plan.status,
+    queueStatusLabel: plan.label,
+    queueStatusMessage: plan.message,
+    canSync: plan.canSend,
+  }));
+}
+
 async function listPendingERPRefunds(dateRange: DateRangeInput = {}): Promise<PendingERPRefundRow[]> {
   const startDate = parseDateStart(dateRange.startDate);
   const endDate = parseDateEnd(dateRange.endDate);
@@ -1332,9 +1376,9 @@ async function listPendingERPRefunds(dateRange: DateRangeInput = {}): Promise<Pe
     ];
   });
 
-  const feeRows = await listPendingReturnFeeRows();
+  const [feeRows, shortageRows] = await Promise.all([listPendingReturnFeeRows(), listShortageCreditRows()]);
 
-  return [...orderRows, ...invoiceOnlyRows, ...feeRows].sort((left, right) => {
+  return [...orderRows, ...invoiceOnlyRows, ...feeRows, ...shortageRows].sort((left, right) => {
     const leftTimestamp = left.refundInvoiceIssueDate || left.placedAt || '';
     const rightTimestamp = right.refundInvoiceIssueDate || right.placedAt || '';
     return leftTimestamp.localeCompare(rightTimestamp);
@@ -1608,7 +1652,25 @@ async function syncPendingRefund(input: {
   orderNumber?: string;
   invoiceRecordId?: string;
   returnRequestId?: string;
-}): Promise<Extract<SyncInvoicesAndRefundInvoicesResult, { queueType: 'refund' }>> {
+  shortageCaseId?: string;
+}, actor: Actor): Promise<Extract<SyncInvoicesAndRefundInvoicesResult, { queueType: 'refund' }>> {
+  if (input.shortageCaseId) {
+    const sent = await sendShortageCredit(input.shortageCaseId, actor);
+    if (!sent.ok) {
+      throw new InvoicesAndRefundInvoicesError(sent.message, sent.status);
+    }
+    return {
+      queueType: 'refund',
+      alreadyRecorded: false,
+      erpInvoiceId: sent.erpInvoiceId,
+      message: sent.message,
+      orderId: sent.order.orderId,
+      orderNumber: sent.order.orderNumber,
+      invoiceId: null,
+      invoiceNumber: null,
+    };
+  }
+
   if (input.returnRequestId) {
     return syncPendingReturnFee(input.returnRequestId);
   }
@@ -1629,6 +1691,20 @@ async function syncPendingRefund(input: {
     invoiceId: invoice?.invoiceId ?? null,
     invoiceNumber: invoice?.invoiceNumber ?? null,
   };
+
+  // Salla issues a refund invoice for the missing piece too. Without a return
+  // request it would reverse the whole order, though the rest was delivered.
+  if (
+    !returnRefund.hasRequests &&
+    !isPotentialRefundStatus(order.statusSlug) &&
+    !isPotentialRefundStatus(order.statusName) &&
+    (await hasShortageCredit(order.merchantId, order.orderId))
+  ) {
+    throw new InvoicesAndRefundInvoicesError(
+      'استُرجعت قطعة غير متوفرة فقط من هذا الطلب، وإن لزم لها مرتجع ظهر في صف «قطعة غير متوفرة». لا يُرسل مرتجع كامل للطلب.',
+      409
+    );
+  }
 
   const orderAlreadyCredited =
     Boolean(invoice?.erpSyncedAt) ||
@@ -1819,11 +1895,13 @@ export async function syncInvoicesAndRefundInvoicesItem(
         orderNumber?: string;
         invoiceRecordId?: string;
         returnRequestId?: string;
-      }
+        shortageCaseId?: string;
+      },
+  actor: Actor
 ): Promise<SyncInvoicesAndRefundInvoicesResult> {
   if (input.queueType === 'order') {
     return syncPendingOrder(input);
   }
 
-  return syncPendingRefund(input);
+  return syncPendingRefund(input, actor);
 }

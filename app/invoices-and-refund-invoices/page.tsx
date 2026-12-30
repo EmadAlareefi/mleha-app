@@ -81,6 +81,8 @@ type RefundQueueRow = {
   refundSource: 'order' | 'invoice' | 'order+invoice';
   refundSourceLabel: string;
   returnRequestId: string | null;
+  shortageCaseId?: string;
+  shortageUnclear?: boolean;
   erpSyncedAt: string | null;
   erpSyncError: string | null;
   erpSyncAttempts: number;
@@ -349,7 +351,8 @@ export default function InvoicesAndRefundInvoicesPage() {
   );
 
   const pendingRefunds = useMemo(
-    () => (pageData?.refunds || []).filter((refund) => refund.canSync),
+    // «waiting» rows that can be sent need a look first, so never in bulk.
+    () => (pageData?.refunds || []).filter((refund) => refund.canSync && refund.queueStatus !== 'waiting'),
     [pageData?.refunds]
   );
 
@@ -403,6 +406,7 @@ export default function InvoicesAndRefundInvoicesPage() {
         orderNumber: refund.orderNumber,
         invoiceRecordId: refund.refundInvoiceRecordId,
         returnRequestId: refund.returnRequestId,
+        shortageCaseId: refund.shortageCaseId,
       }),
     });
 
@@ -568,6 +572,43 @@ export default function InvoicesAndRefundInvoicesPage() {
         ...current,
         [refund.id]: false,
       }));
+    }
+  };
+
+  const handleSettleShortageCredit = async (refund: RefundQueueRow, outcome: 'recorded' | 'retry') => {
+    if (syncingRefunds[refund.id] || isBulkProcessing || refreshingSalla) {
+      return;
+    }
+
+    const confirmed = confirm(
+      outcome === 'recorded'
+        ? `هل مرتجع القطعة للطلب ${refund.orderNumber || refund.orderId} مسجل في ERP أو لا يلزم؟ سيُزال من القائمة دون إرسال.`
+        : `هل تأكدت أن مرتجع الطلب ${refund.orderNumber || refund.orderId} غير موجود في ERP؟ سيصبح جاهزاً لإعادة الإرسال.`
+    );
+
+    if (!confirmed) {
+      return;
+    }
+
+    setFeedback(null);
+    setSyncingRefunds((current) => ({ ...current, [refund.id]: true }));
+
+    try {
+      const response = await fetch('/api/invoices-and-refund-invoices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'settle-shortage-credit', shortageCaseId: refund.shortageCaseId, outcome }),
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.error || 'تعذر حفظ التغيير');
+      }
+      setFeedback({ type: 'success', text: payload.message });
+      await loadData(true);
+    } catch (error) {
+      setFeedback({ type: 'error', text: error instanceof Error ? error.message : 'تعذر حفظ التغيير' });
+    } finally {
+      setSyncingRefunds((current) => ({ ...current, [refund.id]: false }));
     }
   };
 
@@ -1414,6 +1455,32 @@ export default function InvoicesAndRefundInvoicesPage() {
                             'إرسال المرتجع'
                           )}
                         </Button>
+                        {refund.shortageCaseId && (
+                          <div className="mt-2 flex flex-col items-start gap-2">
+                            {refund.shortageUnclear && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="rounded-xl"
+                                onClick={() => handleSettleShortageCredit(refund, 'retry')}
+                                disabled={syncingRefunds[refund.id] || isBulkProcessing || refreshingSalla}
+                              >
+                                غير موجود في ERP: أعد الإرسال
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="rounded-xl"
+                              onClick={() => handleSettleShortageCredit(refund, 'recorded')}
+                              disabled={syncingRefunds[refund.id] || isBulkProcessing || refreshingSalla}
+                            >
+                              مسجل يدوياً / لا يلزم إرساله
+                            </Button>
+                          </div>
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}
