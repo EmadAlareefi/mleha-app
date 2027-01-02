@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { typeLabel } from '@/app/lib/returns/status';
 import type { PublicPiece } from '@/app/lib/returns/piece-context';
 import { customerStage, statusParts, type CustomerStage } from '@/lib/returns/customer-stage';
-import { isInternationalOrder } from '@/lib/returns/order-country';
 import { DoneStep, type CreatedReturn, type DoneLine } from '@/components/returns/flow/DoneStep';
 import { effectiveHow, ItemsStep } from '@/components/returns/flow/ItemsStep';
 import {
@@ -350,17 +349,6 @@ export default function ReturnsPage() {
       }
       const found = data.order as ReturnsOrder;
       setOrder(found);
-      if (found.isInternational ?? isInternationalOrder(found)) {
-        setBlocked({
-          title: 'طلب دولي',
-          lead: 'الطلبات الدولية خارج السعودية غير قابلة للإرجاع أو الاستبدال.',
-          cardTitle: 'هل تحتاجين مساعدة؟',
-          cardText: 'تواصلي معنا وسنساعدك بخصوص طلبك.',
-        });
-        setScreen('blocked');
-        return;
-      }
-
       const stage = customerStage({ status: found.status, placedAt: found.placedAt, prepStarted: found.prepStarted });
       const check = await runCheck(found, normalizedMobile);
       if (!check.ok && 'limited' in check && check.limited) {
@@ -388,6 +376,18 @@ export default function ReturnsPage() {
       // A new order in its first 3 hours: cancel or change it here (prototype 29–39).
       if (stage === 'editable' && found.manage && (found.manage.cancel || found.manage.swap || found.manage.items)) {
         setScreen('manage');
+        return;
+      }
+      // After the steps above: an order sent abroad can still be cancelled while
+      // new, and an open request can still be followed.
+      if (found.isInternational) {
+        setBlocked({
+          title: 'طلب دولي',
+          lead: 'الطلبات الدولية خارج السعودية غير قابلة للإرجاع أو الاستبدال.',
+          cardTitle: 'هل تحتاجين مساعدة؟',
+          cardText: 'تواصلي معنا وسنساعدك بخصوص طلبك.',
+        });
+        setScreen('blocked');
         return;
       }
       if (stage !== 'returnable') {

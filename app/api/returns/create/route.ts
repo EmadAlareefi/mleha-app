@@ -27,6 +27,11 @@ import {
 import { planExchangeSettlement } from '@/lib/returns/exchange-settlement';
 import { returnStatusPath } from '@/app/lib/returns/status-token';
 import {
+  INTERNATIONAL_ORDER_ERROR_CODE,
+  INTERNATIONAL_ORDER_MESSAGE,
+  resolveOrderDestination,
+} from '@/app/lib/returns/order-destination';
+import {
   isPhoneProofRequired,
   orderBelongsToPhone,
 } from '@/app/lib/returns/customer-phone';
@@ -242,6 +247,30 @@ async function createReturnRequest(request: NextRequest) {
       return NextResponse.json(
         { error: 'رقم الجوال لا يطابق الطلب' },
         { status: 403 }
+      );
+    }
+
+    // Orders delivered outside Saudi Arabia are final. The page blocks them too,
+    // but only this check is binding.
+    const { destination, lookupFailed } = await resolveOrderDestination(body.merchantId, order);
+    if (destination === 'international') {
+      log.warn('Rejected return request for an international order', {
+        merchantId: body.merchantId,
+        orderId: body.orderId,
+      });
+      return NextResponse.json(
+        {
+          error: INTERNATIONAL_ORDER_MESSAGE,
+          errorCode: INTERNATIONAL_ORDER_ERROR_CODE,
+          message: INTERNATIONAL_ORDER_MESSAGE,
+        },
+        { status: 400 },
+      );
+    }
+    if (destination === 'unknown' && lookupFailed) {
+      return NextResponse.json(
+        { error: 'تعذر التحقق من عنوان الطلب الآن. حاولي مرة أخرى بعد قليل.', errorCode: 'DESTINATION_LOOKUP_FAILED' },
+        { status: 500 },
       );
     }
 

@@ -7,7 +7,7 @@ import { getSallaOrderByReference, findOrdersByCustomerContact } from '@/app/lib
 import { log } from '@/app/lib/logger';
 import { normalizeOrderReference } from '@/app/lib/salla-order-reference';
 import { getClientIp, hashIp } from '@/app/lib/public-request';
-import { isInternationalOrder } from '@/lib/returns/order-country';
+import { resolveOrderDestination } from '@/app/lib/returns/order-destination';
 import {
   isPhoneProofRequired,
   orderBelongsToPhone,
@@ -253,10 +253,11 @@ async function lookup(
         return jsonNoStore(NOT_FOUND_BODY, 404);
       }
 
-      // Both of these read the full order — fee quotes walk currency fields
-      // across many paths, and the country check needs the addresses — so they
-      // must run before the payload is trimmed for public callers.
-      const isInternational = isInternationalOrder(order);
+      const { destination } = await resolveOrderDestination(merchantId, order);
+      const isInternational = destination === 'international';
+
+      // Fee quotes walk currency fields across the full order, so they must run
+      // before the payload is trimmed for public callers.
 
       let returnFeeQuotes: ReturnType<typeof getReturnFeeQuotesForOrder> | undefined;
       let returnFeeQuoteError: string | undefined;

@@ -311,6 +311,7 @@ export async function getSallaOrder(
 
 export interface SallaShipmentRecord {
   ship_from?: { short_address?: string | null } | null;
+  ship_to?: { short_address?: string | null; country?: string | null; country_code?: string | null } | null;
   id?: number | string;
   order_id?: number | string;
   type?: string; // "shipment" (outbound) | "return"

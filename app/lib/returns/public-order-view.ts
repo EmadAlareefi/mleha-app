@@ -79,8 +79,8 @@ export interface PublicOrderView {
   items: SallaOrder['items'];
   options?: SallaOrder['options'];
   /**
-   * Computed server-side from the full order's shipping and billing addresses,
-   * which are themselves withheld. The returns page uses this to reject orders
+   * Computed server-side by `resolveOrderDestination`; the addresses
+   * themselves are withheld. The returns page uses this to reject orders
    * shipped outside Saudi Arabia.
    */
   isInternational: boolean;
@@ -90,9 +90,8 @@ export interface PublicOrderView {
  * Builds the browser-facing view of an order.
  *
  * Note the ordering constraint for callers: anything that reads the raw order —
- * `getReturnFeeQuotesForOrder` walks currency fields across many paths, and
- * `isInternationalOrder` needs the addresses — must run on the full order
- * *before* this trims it.
+ * `getReturnFeeQuotesForOrder` walks currency fields across many paths — must
+ * run on the full order *before* this trims it.
  */
 export function toPublicOrderView(
   order: SallaOrder,

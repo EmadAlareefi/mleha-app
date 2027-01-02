@@ -20,6 +20,11 @@ import { loadPieceRules, toPublicPieces } from '@/app/lib/returns/piece-context'
 import { isPhoneProofRequired, orderBelongsToPhone } from '@/app/lib/returns/customer-phone';
 import { isRateLimited } from '@/app/lib/returns/public-rate-limit';
 import { returnStatusPath } from '@/app/lib/returns/status-token';
+import {
+  INTERNATIONAL_ORDER_ERROR_CODE,
+  INTERNATIONAL_ORDER_MESSAGE,
+  resolveOrderDestination,
+} from '@/app/lib/returns/order-destination';
 
 export const runtime = 'nodejs';
 
@@ -152,6 +157,15 @@ export async function POST(request: NextRequest) {
             pieces: [],
           })
         : NextResponse.json(blockBody, { status: 400 });
+
+    if ((await resolveOrderDestination(merchantId, order)).destination === 'international') {
+      return blockedUnlessOpen({
+        error: INTERNATIONAL_ORDER_MESSAGE,
+        errorCode: INTERNATIONAL_ORDER_ERROR_CODE,
+        message: INTERNATIONAL_ORDER_MESSAGE,
+        canCreateNew: false,
+      });
+    }
 
     // One Salla round-trip per product for categories, shared with the per-piece rules.
     const pieceRules = await loadPieceRules(
