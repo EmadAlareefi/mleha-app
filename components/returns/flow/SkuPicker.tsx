@@ -36,22 +36,26 @@ export function skuName(product: CatalogProduct, sku: CatalogSku) {
 }
 
 /**
- * One button per variant (design v2 size grid). Out-of-stock variants and the
- * one the customer already has are struck through.
+ * One button per variant (design v2 size grid). Only out-of-stock variants are
+ * struck through; the one the customer already has is labelled as such, and can
+ * be picked only with `allowCurrent` (e.g. replacing a defective piece).
  */
 export function SkuPicker({
   merchantId,
   productId,
   chosenSkuId,
   currentValueIds,
+  allowCurrent = false,
   label = 'المقاس الجديد',
   onPick,
 }: {
   merchantId: string;
   productId: string;
   chosenSkuId?: string;
-  /** Option value ids of the variant the customer has now (disabled). */
+  /** Option value ids of the variant the customer has now. */
   currentValueIds?: string[];
+  /** Let the customer pick the variant they already have. */
+  allowCurrent?: boolean;
   label?: string;
   onPick: (product: CatalogProduct, sku: CatalogSku) => void;
 }) {
@@ -73,18 +77,20 @@ export function SkuPicker({
         <div className={`sizes ${wide ? 'wide' : ''}`}>
           {product.skus.map((sku, index) => {
             const isCurrent = Boolean(current) && sku.optionValueIds.length > 0 && sku.optionValueIds.every((id) => current!.includes(id));
-            const off = !sku.inStock || isCurrent;
+            const out = !sku.inStock;
+            const disabled = out || (isCurrent && !allowCurrent);
             return (
               <button
                 key={sku.id}
                 type="button"
-                className={`${off ? 'off' : ''} ${chosenSkuId === sku.id ? 'on' : ''}`}
-                disabled={off}
+                className={`${out ? 'off' : disabled ? 'cur' : ''} ${chosenSkuId === sku.id ? 'on' : ''}`}
+                disabled={disabled}
                 aria-pressed={chosenSkuId === sku.id}
-                title={isCurrent ? 'المقاس الحالي' : !sku.inStock ? 'غير متوفر حاليًا' : undefined}
+                title={out ? 'غير متوفر حاليًا' : isCurrent ? 'مقاسك الحالي' : undefined}
                 onClick={() => onPick(product, sku)}
               >
                 {names[index]}
+                {isCurrent && <small>مقاسك الحالي</small>}
               </button>
             );
           })}

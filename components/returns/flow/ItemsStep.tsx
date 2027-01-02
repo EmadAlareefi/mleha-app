@@ -346,6 +346,8 @@ function PieceCard({
               productId={piece.productId}
               chosenSkuId={state.pick?.sku.id}
               currentValueIds={itemOptionValueIds(item)}
+              allowCurrent
+              label="المقاس"
               onPick={(product, sku) =>
                 onChange({ pick: { ...pickFrom(product.id, product.name, product.imageUrl ?? view.imageUrl), sku, variantName: skuName(product, sku) } })
               }
