@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isInternationalOrder } from '../order-country';
+import { isInternationalOrder, orderDestination, shipmentsDestination } from '../order-country';
 
 // Shape of a real Salla order: `shipping.address` is where it goes,
 // `shipping.pickup_address` is the store's own address.
@@ -34,4 +34,27 @@ test('shipping address wins over the customer profile', () => {
     isInternationalOrder({ shipping: { country: 'Kuwait' }, customer: { country_code: 'SA' } }),
     true,
   );
+});
+
+test('after a return Salla swaps the addresses; the outbound shipment still decides', () => {
+  const order = {
+    shipping: { address: { country_code: 'SA' }, pickup_address: { country_code: 'AE' } },
+    shipments: [{ type: 'shipment', ship_to: { country: 'United Arab Emirates', country_code: 'AE' } }],
+  };
+  assert.equal(isInternationalOrder(order), true);
+});
+
+test('return shipments never decide the destination', () => {
+  assert.equal(shipmentsDestination([{ type: 'return', ship_to: { country_code: 'SA' } }]), 'unknown');
+  assert.equal(
+    shipmentsDestination([
+      { type: 'return', ship_to: { country_code: 'SA' } },
+      { type: 'shipment', ship_to: { country_code: 'AE' } },
+    ]),
+    'international',
+  );
+});
+
+test('a live Salla order without addresses is unknown, not domestic', () => {
+  assert.equal(orderDestination({ id: 1, currency: 'AED', customer: { country_code: 'AE' } }), 'unknown');
 });

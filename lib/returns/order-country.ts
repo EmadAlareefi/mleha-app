@@ -84,40 +84,54 @@ const collectCountryCandidates = (source: unknown): string[] => {
   return candidates;
 };
 
-export const isInternationalOrder = (order: any): boolean => {
-  if (!order || typeof order !== 'object') {
-    return false;
-  }
+export type OrderDestination = 'domestic' | 'international' | 'unknown';
 
-  const addressCandidates: string[] = [
-    ...collectCountryCandidates(order.shipping_address),
+/** One address: Saudi when any of its country fields says so. */
+const addressDestination = (address: unknown): OrderDestination => {
+  const candidates = collectCountryCandidates(address);
+  if (candidates.length === 0) return 'unknown';
+  return candidates.some(isSaudiCountryValue) ? 'domestic' : 'international';
+};
+
+/**
+ * Where the order's outbound shipments went. Return shipments are skipped:
+ * they always end at the store in Saudi Arabia.
+ */
+export const shipmentsDestination = (shipments: unknown): OrderDestination => {
+  if (!Array.isArray(shipments)) return 'unknown';
+  const destinations = shipments
+    .filter((shipment) => String(shipment?.type ?? '').toLowerCase() !== 'return')
+    .map((shipment) => addressDestination(shipment?.ship_to));
+  if (destinations.includes('international')) return 'international';
+  return destinations.includes('domestic') ? 'domestic' : 'unknown';
+};
+
+/**
+ * Destination from an order payload alone. Salla's live `GET /orders/{id}`
+ * carries neither shipments nor addresses, so it is always 'unknown' there; only
+ * webhook payloads (`SallaOrder.rawOrder`) can be judged. Server code deciding
+ * on a live order must use `resolveOrderDestination` instead.
+ */
+export const orderDestination = (order: any): OrderDestination => {
+  if (!order || typeof order !== 'object') return 'unknown';
+
+  const destinations = [
+    // First, because Salla swaps `shipping.address` and `shipping.pickup_address`
+    // once a return is issued, which makes an order sent abroad look Saudi.
+    shipmentsDestination(order.shipments),
+    addressDestination(order.shipping_address),
     // The delivery address. Not `shipping.pickup_address`: that is the store's own
     // (Saudi) address, which made every order look domestic.
-    ...collectCountryCandidates(order.shipping?.address),
-    ...collectCountryCandidates(order.shipping),
-    ...collectCountryCandidates(order.billing_address),
+    addressDestination(order.shipping?.address),
+    addressDestination(order.shipping),
+    addressDestination(order.billing_address),
   ];
 
-  // No delivery address means no destination to judge, so the order counts as
-  // domestic. The customer profile is deliberately not consulted: Salla fills
-  // its country from the phone's dial code, and a customer with a foreign
-  // number who orders to Saudi Arabia may still return or exchange.
-  const candidateValues = addressCandidates;
-
-  for (const candidate of candidateValues) {
-    if (!candidate) {
-      continue;
-    }
-
-    if (isSaudiCountryValue(candidate)) {
-      return false;
-    }
-
-    const normalized = normalizeCountryString(candidate);
-    if (normalized) {
-      return true;
-    }
-  }
-
-  return false;
+  // The customer profile is deliberately not consulted: Salla fills its country
+  // from the phone's dial code, and a customer with a foreign number who orders
+  // to Saudi Arabia may still return or exchange.
+  return destinations.find((destination) => destination !== 'unknown') ?? 'unknown';
 };
+
+/** An order with no known destination counts as domestic. */
+export const isInternationalOrder = (order: any): boolean => orderDestination(order) === 'international';
