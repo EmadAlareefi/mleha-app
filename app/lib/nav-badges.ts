@@ -156,7 +156,7 @@ const WORK: WorkSpec[] = [
     key: 'complaints',
     label: 'شكاوى بانتظار المراجعة',
     tone: 'warning',
-    count: () => prisma.complaint.count({ where: { status: 'new' } }),
+    count: () => prisma.complaint.count({ where: { status: 'new', archivedAt: null } }),
   },
   {
     key: 'staff-orders-manage',

@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { Check, ChevronDown, Ruler, Trash2 } from 'lucide-react';
+import { Archive, Check, ChevronDown, Pencil, Ruler } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/ui/sheet';
 import {
@@ -22,6 +22,7 @@ import {
   type ProductStat,
 } from '@/app/lib/complaints/rules';
 import { displayPhone, fmtGregorian, type CustomerGroup } from '../shared';
+import { ComplaintHistory } from './edit-history';
 import { Attachments, btnGhost, btnOk, card, Chip, Dot, inputCls, LevelTag, LevelTrack, muted, Num, SeverityBadge, StatusBadge, Tag, Tags, Thumb } from './ui';
 
 export type ResolutionChange = { resolution: Resolution; given?: string | null };
@@ -59,10 +60,12 @@ type IssueProps = {
   onReview: (ids: string[], note: string | null) => void;
   onResolution: (c: ComplaintRecord, change: ResolutionChange) => void;
   onOpenProduct?: (c: ComplaintRecord) => void;
-  onDelete?: (c: ComplaintRecord) => void;
+  /** Admins only. */
+  onEdit?: (c: ComplaintRecord) => void;
+  onArchive?: (c: ComplaintRecord) => void;
 };
 
-function Issue({ c, open, onToggle, onReview, onResolution, onOpenProduct, onDelete }: IssueProps) {
+function Issue({ c, open, onToggle, onReview, onResolution, onOpenProduct, onEdit, onArchive }: IssueProps) {
   const [note, setNote] = useState('');
   const cat = categoryOf(c.category);
   return (
@@ -164,11 +167,22 @@ function Issue({ c, open, onToggle, onReview, onResolution, onOpenProduct, onDel
               </p>
             </div>
           )}
-          {onDelete && (
-            <button type="button" className="mt-2 inline-flex min-h-8 items-center gap-1 text-[13px] font-bold text-[#B3261E]" onClick={() => onDelete(c)}>
-              <Trash2 className="size-4" />
-              حذف الشكوى
-            </button>
+          <ComplaintHistory id={c.id} version={c} />
+          {(onEdit || onArchive) && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {onEdit && (
+                <button type="button" className={cn(btnGhost, 'min-h-9 px-3 text-sm')} onClick={() => onEdit(c)}>
+                  <Pencil className="size-4" />
+                  تعديل
+                </button>
+              )}
+              {onArchive && (
+                <button type="button" className={cn(btnGhost, 'min-h-9 px-3 text-sm')} onClick={() => onArchive(c)}>
+                  <Archive className="size-4" />
+                  أرشفة
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -182,14 +196,16 @@ export function CustomerSheet({
   onReview,
   onResolution,
   onOpenProduct,
-  onDelete,
+  onEdit,
+  onArchive,
 }: {
   group: CustomerGroup | null;
   onClose: () => void;
   onReview: (ids: string[], note: string | null) => void;
   onResolution: (c: ComplaintRecord, change: ResolutionChange) => void;
   onOpenProduct: (c: ComplaintRecord) => void;
-  onDelete?: (c: ComplaintRecord) => void;
+  onEdit?: (c: ComplaintRecord) => void;
+  onArchive?: (c: ComplaintRecord) => void;
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [lastKey, setLastKey] = useState<string | null>(null);
@@ -249,7 +265,8 @@ export function CustomerSheet({
           onReview={onReview}
           onResolution={onResolution}
           onOpenProduct={c.sku || c.sallaProductId ? onOpenProduct : undefined}
-          onDelete={onDelete}
+          onEdit={onEdit}
+          onArchive={onArchive}
         />
       ))}
     </Shell>

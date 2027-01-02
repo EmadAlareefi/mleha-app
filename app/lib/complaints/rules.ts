@@ -7,12 +7,14 @@ export const COMPLAINT_CATEGORIES = [
   { id: 'defect', name: 'عيب في المنتج', color: '#C2553B' },
   { id: 'size', name: 'مقاس لا يناسب', color: '#3E7CB1' },
   { id: 'photo', name: 'اختلاف عن الصورة', color: '#7C6BAF' },
-  { id: 'ship', name: 'تأخر أو مشكلة في الشحن', color: '#D9A441' },
   { id: 'missing', name: 'طلب ناقص أو خاطئ', color: '#5B8C85' },
   { id: 'refund', name: 'استرجاع أو استرداد', color: '#A0527C' },
   { id: 'staff', name: 'تعامل الموظفين', color: '#D07B4F' },
   { id: 'other', name: 'أخرى', color: '#B7A58E' },
 ] as const;
+
+/** No longer offered: delivery problems belong to the «الشحن» tab. Kept for old rows. */
+const SHIP_CATEGORY = { id: 'ship', name: 'تأخر أو مشكلة في الشحن', color: '#D9A441' } as const;
 
 export type ComplaintCategory = (typeof COMPLAINT_CATEGORIES)[number]['id'];
 
@@ -23,12 +25,15 @@ export const COMPLAINT_REQUESTS = ['استبدال', 'استرجاع', 'تعوي
 
 export const ATTACHMENT_TYPES = ['image', 'audio', 'video', 'file'] as const;
 export type AttachmentType = (typeof ATTACHMENT_TYPES)[number];
-export type ComplaintAttachment = { type: AttachmentType; url: string };
+export type ComplaintAttachment = { type: AttachmentType; url: string; name?: string };
+/** Files uploaded to the app itself; everything else must be an https link. */
+export const COMPLAINT_FILE_PATH = '/api/complaints/files/';
 
 export const DEFAULT_ALERT_THRESHOLD = 5;
 export const ALERT_WINDOW_DAYS = 30;
 
-export function categoryOf(id: string | null | undefined) {
+export function categoryOf(id: string | null | undefined): { id: string; name: string; color: string } {
+  if (id === SHIP_CATEGORY.id) return SHIP_CATEGORY;
   return COMPLAINT_CATEGORIES.find((c) => c.id === id) ?? COMPLAINT_CATEGORIES[COMPLAINT_CATEGORIES.length - 1];
 }
 
@@ -61,6 +66,8 @@ export type ComplaintRecord = {
   tags: string[];
   resolution: Resolution | null;
   resolutionGiven: string | null;
+  archivedAt: string | null;
+  archivedBy: string | null;
   complaintDate: string;
   createdAt: string;
 };
@@ -79,7 +86,8 @@ export const isOpenAfterReview = (c: { status: string; resolution: string | null
 export const isSolved = (c: { status: string; resolution: string | null }) => c.status !== 'new' && c.resolution === 'solved';
 
 export class ComplaintError extends Error {
-  constructor(message: string, public status = 400) {
+  /** `field`: the request field at fault, returned to API callers. */
+  constructor(message: string, public status = 400, public field?: string) {
     super(message);
   }
 }
@@ -130,6 +138,9 @@ export function cleanOrderNumber(value: string | null): string | null {
 function parseCategory(value: unknown): ComplaintCategory {
   if (typeof value !== 'string' || !value.trim()) throw new ComplaintError('الفئة مطلوبة (category)');
   const wanted = value.trim();
+  if (wanted.toLowerCase() === SHIP_CATEGORY.id || wanted === SHIP_CATEGORY.name) {
+    throw new ComplaintError('مشاكل الشحن تُسجَّل في تبويب الشحن (POST /api/complaints/shipments)');
+  }
   const found = COMPLAINT_CATEGORIES.find((c) => c.id === wanted.toLowerCase() || c.name === wanted);
   if (!found) {
     throw new ComplaintError(`فئة غير معروفة: ${wanted}. المسموح: ${COMPLAINT_CATEGORIES.map((c) => c.id).join(', ')}`);
@@ -161,11 +172,13 @@ export function parseAttachments(value: unknown): ComplaintAttachment[] {
   return value.map((item) => {
     const raw = typeof item === 'string' ? { url: item } : (item as Record<string, unknown>);
     const url = typeof raw?.url === 'string' ? raw.url.trim() : '';
-    if (!/^https:\/\/\S+$/i.test(url) || url.length > 2000) throw new ComplaintError('رابط مرفق غير صالح (يجب أن يبدأ بـ https://)');
+    const uploaded = url.startsWith(COMPLAINT_FILE_PATH) && /^[a-z0-9]+$/i.test(url.slice(COMPLAINT_FILE_PATH.length));
+    if ((!uploaded && !/^https:\/\/\S+$/i.test(url)) || url.length > 2000) throw new ComplaintError('رابط مرفق غير صالح (يجب أن يبدأ بـ https://)');
     const type = typeof raw.type === 'string' && (ATTACHMENT_TYPES as readonly string[]).includes(raw.type)
       ? (raw.type as AttachmentType)
       : guessAttachmentType(url);
-    return { type, url };
+    const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 200) : '';
+    return name ? { type, url, name } : { type, url };
   });
 }
 
@@ -231,6 +244,88 @@ export function parseComplaintInput(body: unknown): ComplaintInput {
     tags: parseTags(data.tags),
     complaintDate,
   };
+}
+
+// ---------------------------------------------------------------- edits
+
+export const EDITABLE_FIELDS = ['description', 'category', 'severity', 'request', 'sku', 'size', 'orderNumber', 'tags', 'attachments'] as const;
+export type ComplaintPatch = Partial<Pick<ComplaintInput, (typeof EDITABLE_FIELDS)[number]>>;
+
+/** One changed value in the edit log. */
+export type FieldChange = { field: string; old: unknown; new: unknown };
+export type EditRecord = { id: string; changes: FieldChange[]; editedBy: string; viaApi: boolean; createdAt: string };
+
+export const FIELD_LABELS: Record<string, string> = {
+  description: 'الوصف',
+  category: 'الفئة',
+  severity: 'الأولوية',
+  request: 'طلب العميلة',
+  sku: 'رمز المنتج',
+  size: 'المقاس',
+  orderNumber: 'رقم الطلب',
+  tags: 'الوسوم',
+  attachments: 'المرفقات',
+  customerName: 'العميلة',
+  customerPhone: 'الجوال',
+  customerCity: 'المدينة',
+  productName: 'المنتج',
+  archived: 'الأرشفة',
+  type: 'نوع المشكلة',
+};
+
+function atField<T>(field: string, read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (error instanceof ComplaintError) throw new ComplaintError(error.message, error.status, field);
+    throw error;
+  }
+}
+
+/** The body of an edit as an object, with `editedBy` split off. Only the API key may send it. */
+export function splitEditedBy(body: unknown, viaApiKey: boolean): { data: Record<string, unknown>; editedBy: string | null } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ComplaintError('جسم الطلب يجب أن يكون JSON');
+  const { editedBy, ...data } = body as Record<string, unknown>;
+  if (editedBy !== undefined && !viaApiKey) throw new ComplaintError('حقول غير معروفة: editedBy', 400, 'editedBy');
+  return { data, editedBy: atField('editedBy', () => text({ editedBy }, 'editedBy', 80)) };
+}
+
+/** Only the fields sent are returned; null clears an optional one. */
+export function parseComplaintPatch(data: Record<string, unknown>): ComplaintPatch {
+  const unknown = Object.keys(data).find((key) => !(EDITABLE_FIELDS as readonly string[]).includes(key));
+  if (unknown) throw new ComplaintError(`حقل غير مسموح: ${unknown}. المسموح: ${EDITABLE_FIELDS.join(', ')}`, 400, unknown);
+  if (!Object.keys(data).length) throw new ComplaintError('لا يوجد حقل للتعديل');
+  const patch: ComplaintPatch = {};
+  const read = <K extends (typeof EDITABLE_FIELDS)[number]>(key: K, parse: () => NonNullable<ComplaintPatch[K]> | ComplaintPatch[K]) => {
+    if (data[key] !== undefined) patch[key] = atField(key, parse) as ComplaintPatch[K];
+  };
+  read('description', () => {
+    const value = text(data, 'description', 5000);
+    if (!value) throw new ComplaintError('وصف الشكوى مطلوب (description)');
+    return value;
+  });
+  read('category', () => parseCategory(data.category));
+  read('severity', () => parseSeverity(data.severity));
+  read('request', () => text(data, 'request', 60));
+  read('sku', () => text(data, 'sku', 80)?.toUpperCase() ?? null);
+  read('size', () => text(data, 'size', 30));
+  read('orderNumber', () => cleanOrderNumber(text(data, 'orderNumber', 40)));
+  read('tags', () => parseTags(data.tags));
+  read('attachments', () => parseAttachments(data.attachments));
+  return patch;
+}
+
+/** JSON with sorted keys: Postgres jsonb does not keep key order. */
+const stable = (value: unknown): string =>
+  JSON.stringify(value ?? null, (_, v) =>
+    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v
+  );
+
+/** Fields whose value really changes, for the edit log. */
+export function diffFields(before: Record<string, unknown>, next: Record<string, unknown>): FieldChange[] {
+  return Object.keys(next)
+    .filter((field) => next[field] !== undefined && stable(before[field]) !== stable(next[field]))
+    .map((field) => ({ field, old: before[field] ?? null, new: next[field] ?? null }));
 }
 
 // ---------------------------------------------------------------- dates

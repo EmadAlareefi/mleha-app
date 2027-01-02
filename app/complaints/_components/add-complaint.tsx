@@ -10,8 +10,8 @@ import {
   COMPLAINT_SEVERITIES,
   type ComplaintRecord,
 } from '@/app/lib/complaints/rules';
-import { displayPhone } from '../shared';
-import { btnGhost, btnPrimary, inputCls, muted } from './ui';
+import { displayPhone, uploadAttachments } from '../shared';
+import { btnGhost, btnPrimary, FilePicker, inputCls, muted } from './ui';
 
 type OrderInfo = {
   orderNumber: string;
@@ -37,12 +37,13 @@ const EMPTY = {
 
 const label = 'grid gap-1 text-sm font-bold';
 
-export function AddComplaint({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (c: ComplaintRecord, alert: string) => void }) {
+export function AddComplaint({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (c: ComplaintRecord, alert: string, uploadError: string | null) => void }) {
   const [form, setForm] = useState(EMPTY);
   const [order, setOrder] = useState<OrderInfo | null>(null);
   const [lookup, setLookup] = useState<'idle' | 'loading' | 'missing'>('idle');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
   const set = (k: keyof typeof EMPTY, v: string) => setForm((f) => ({ ...f, [k]: v }));
 
   const reset = () => {
@@ -50,6 +51,7 @@ export function AddComplaint({ open, onClose, onCreated }: { open: boolean; onCl
     setOrder(null);
     setLookup('idle');
     setError('');
+    setFiles([]);
   };
 
   const findOrder = async () => {
@@ -98,7 +100,9 @@ export function AddComplaint({ open, onClose, onCreated }: { open: boolean; onCl
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'تعذر حفظ الشكوى');
-      onCreated(data.complaint, data.alert?.status ?? 'none');
+      // The complaint is saved by now; a failed upload can be added later from «تعديل».
+      const upload = files.length ? await uploadAttachments(data.complaint.id, files) : null;
+      onCreated(upload?.complaint ?? data.complaint, data.alert?.status ?? 'none', upload?.error ?? null);
       reset();
       onClose();
     } catch (err) {
@@ -192,6 +196,10 @@ export function AddComplaint({ open, onClose, onCreated }: { open: boolean; onCl
             وصف الشكوى
             <textarea className={cn(inputCls, 'min-h-[90px] resize-y')} required value={form.description} onChange={(e) => set('description', e.target.value)} />
           </label>
+          <div className={label}>
+            الصور والملفات
+            <FilePicker files={files} onChange={setFiles} />
+          </div>
           <label className={label}>
             روابط المرفقات <span className={cn('text-xs font-normal', muted)}>(اختياري، رابط في كل سطر)</span>
             <textarea className={cn(inputCls, 'min-h-[50px] resize-y')} dir="ltr" value={form.attachments} onChange={(e) => set('attachments', e.target.value)} placeholder="https://…" />

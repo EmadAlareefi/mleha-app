@@ -103,3 +103,43 @@ export function downloadCsv(text: string, name: string) {
   a.remove();
   URL.revokeObjectURL(a.href);
 }
+
+// ---------------------------------------------------------------- uploads
+
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+/** Phone photos are often over the 4 MB limit: shrink those before sending. */
+async function shrinkImage(file: File): Promise<File> {
+  if (file.size <= MAX_UPLOAD_BYTES || !file.type.startsWith('image/')) return file;
+  const bitmap = await createImageBitmap(file).catch(() => null);
+  if (!bitmap) return file;
+  const scale = Math.min(1, 2400 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+  return blob ? new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg' }) : file;
+}
+
+/** Uploads files to a complaint one by one; returns the complaint after the last one that was saved. */
+export async function uploadAttachments(id: string, files: File[]): Promise<{ complaint: ComplaintRecord | null; error: string | null }> {
+  let complaint: ComplaintRecord | null = null;
+  const failed: string[] = [];
+  for (const original of files) {
+    try {
+      const file = await shrinkImage(original);
+      if (file.size > MAX_UPLOAD_BYTES) throw new Error('أكبر من 4 ميجابايت');
+      const form = new FormData();
+      form.append('file', file);
+      const res = await fetch(`/api/complaints/${id}/attachments`, { method: 'POST', body: form });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'تعذر الرفع');
+      complaint = data.complaint;
+    } catch (err) {
+      failed.push(`${original.name}: ${err instanceof Error ? err.message : 'تعذر الرفع'}`);
+    }
+  }
+  return { complaint, error: failed.length ? `لم تُرفع بعض الملفات — ${failed.join('، ')}` : null };
+}

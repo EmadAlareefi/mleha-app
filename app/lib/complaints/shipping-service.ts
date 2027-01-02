@@ -5,15 +5,19 @@ import { getSetting, setSetting } from '@/app/lib/settings';
 import { loadCarrierMovements, type CarrierMovement } from '@/app/lib/carrier-movements';
 import { MERCHANT_ID } from '@/app/lib/order-prep/queue';
 import { normalizeE164Phone } from '@/app/lib/phone';
-import { ComplaintError, type ComplaintAttachment } from './rules';
+import { ComplaintError, type ComplaintAttachment, type FieldChange } from './rules';
+import { listEdits, logEdit, type Editor } from './service';
 import {
+  ARRIVED_ORDER_STATUSES,
   CARRIERS,
+  FINISH_RULE_VERSION,
   applyClaimUpdate,
   carrierOf,
   detectShipmentProblem,
   expectedDaysFor,
   shipmentFinished,
   parseExpectedDays,
+  parseShipmentPatch,
   readExpectedDays,
   type Carrier,
   type ExpectedDays,
@@ -149,12 +153,12 @@ export async function runShipmentDetection(now = new Date(), opts: { dryRun?: bo
     select: SHIPMENT_SELECT,
   });
   const all = await attachOrders(shipments);
-  // Finished shipments were judged on an earlier run.
+  // Finished shipments were judged on an earlier run, by the current rules.
   const done = opts.dryRun
     ? new Set<string>()
     : new Set(
         (await prisma.shipmentWatchDone.findMany({
-          where: { trackingNumber: { in: all.map((c) => c.trackingNumber) } },
+          where: { trackingNumber: { in: all.map((c) => c.trackingNumber) }, ruleVersion: FINISH_RULE_VERSION },
           select: { trackingNumber: true },
         })).map((r) => r.trackingNumber)
       );
@@ -181,7 +185,7 @@ export async function runShipmentDetection(now = new Date(), opts: { dryRun?: bo
       movements,
       expectedDays: expectedDaysFor(c.city, cfg),
       now,
-      orderDone: !!c.orderStatus && ['delivered', 'completed', 'restored', 'restoring'].includes(c.orderStatus),
+      orderDone: !!c.orderStatus && ARRIVED_ORDER_STATUSES.has(c.orderStatus),
     });
     if (shipmentFinished(c.carrier, movements, c.orderStatus)) finished.push(c.trackingNumber);
     if (opts.dryRun) {
@@ -239,7 +243,14 @@ export async function runShipmentDetection(now = new Date(), opts: { dryRun?: bo
     }
   }
   if (!opts.dryRun && finished.length) {
-    await prisma.shipmentWatchDone.createMany({ data: finished.map((trackingNumber) => ({ trackingNumber })), skipDuplicates: true });
+    await prisma.shipmentWatchDone.updateMany({
+      where: { trackingNumber: { in: finished } },
+      data: { ruleVersion: FINISH_RULE_VERSION, doneAt: now },
+    });
+    await prisma.shipmentWatchDone.createMany({
+      data: finished.map((trackingNumber) => ({ trackingNumber, ruleVersion: FINISH_RULE_VERSION })),
+      skipDuplicates: true,
+    });
   }
   summary.finished = finished.length;
   return { ...summary, ...(opts.dryRun ? { dryRun: dry } : {}) };
@@ -273,9 +284,13 @@ export async function carrierTotals(now = new Date()): Promise<Record<Carrier, n
 export async function getShipmentIssue(id: string) {
   const issue = await prisma.shipmentIssue.findUnique({ where: { id }, include: { reports: true } });
   if (!issue) throw new ComplaintError('المشكلة غير موجودة', 404);
-  const movements = await loadCarrierMovements([issue.trackingNumber]).catch(() => [] as CarrierMovement[]);
+  const [movements, edits] = await Promise.all([
+    loadCarrierMovements([issue.trackingNumber]).catch(() => [] as CarrierMovement[]),
+    listEdits('shipment', id),
+  ]);
   return {
     issue: toShipmentRecord(issue),
+    edits,
     // Newest first, like a timeline.
     movements: movements
       .filter((m) => m.trackingNumber === issue.trackingNumber)
@@ -388,3 +403,28 @@ export async function updateShipmentIssue(id: string, body: unknown, actor: stri
   return toShipmentRecord(updated);
 }
 
+/** API key: correct an employee's report. The claim stays with the staff. */
+export async function editShipmentReport(id: string, data: Record<string, unknown>, editor: Editor) {
+  const patch = parseShipmentPatch(data);
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "ShipmentIssue" WHERE id = ${id} FOR UPDATE`;
+    const issue = await tx.shipmentIssue.findUnique({ where: { id }, include: { reports: true } });
+    if (!issue) throw new ComplaintError('المشكلة غير موجودة', 404);
+    if (!issue.reports.length) throw new ComplaintError('لا بلاغ على هذه الشحنة؛ رُصدت آليًا', 409);
+    const report = patch.reportId ? issue.reports.find((r) => r.id === patch.reportId) : issue.reports.length === 1 ? issue.reports[0] : null;
+    if (!report) {
+      throw new ComplaintError(patch.reportId ? 'البلاغ غير موجود على هذه الشحنة' : 'على الشحنة أكثر من بلاغ؛ أرسل reportId', 400, 'reportId');
+    }
+    const changes: FieldChange[] = [];
+    if (patch.description !== undefined && patch.description !== report.text) {
+      changes.push({ field: 'description', old: report.text, new: patch.description });
+      await tx.shipmentIssueReport.update({ where: { id: report.id }, data: { text: patch.description } });
+    }
+    if (patch.type && patch.type !== issue.type) {
+      changes.push({ field: 'type', old: issue.type, new: patch.type });
+      await tx.shipmentIssue.update({ where: { id }, data: { type: patch.type, updatedBy: editor.name } });
+    }
+    if (changes.length) await logEdit(tx, 'shipment', id, editor, changes);
+    return toShipmentRecord(await tx.shipmentIssue.findUniqueOrThrow({ where: { id }, include: { reports: true } }));
+  });
+}

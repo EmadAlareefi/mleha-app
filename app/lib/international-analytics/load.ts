@@ -120,7 +120,7 @@ export async function loadFacts(from: Date, to: Date): Promise<Fact[]> {
       SELECT "customerId", min("placedAt") AS at FROM "SallaOrder"
       WHERE "merchantId" = ${MERCHANT_ID} AND "customerId" = ANY(${customers}::text[]) AND coalesce("statusSlug", '') <> 'canceled'
       GROUP BY 1`,
-    prisma.complaint.findMany({ where: { OR: [{ sallaOrderId: { in: ids } }, { orderNumber: { in: numbers } }] }, select: { sallaOrderId: true, orderNumber: true } }),
+    prisma.complaint.findMany({ where: { archivedAt: null, OR: [{ sallaOrderId: { in: ids } }, { orderNumber: { in: numbers } }] }, select: { sallaOrderId: true, orderNumber: true } }),
     prisma.shipmentIssue.findMany({ where: { dismissed: false, OR: [{ orderId: { in: ids } }, { orderNumber: { in: numbers } }] }, select: { orderId: true, orderNumber: true } }),
   ]);
 

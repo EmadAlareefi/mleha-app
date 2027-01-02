@@ -2,19 +2,24 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { complaintsApiKeyAuth } from '../auth';
 import {
+  COMPLAINT_CATEGORIES,
   ComplaintError,
   ageInDays,
+  categoryOf,
   cleanOrderNumber,
   countText,
   customerKeyOf,
+  diffFields,
   guessAttachmentType,
   levelOf,
   parseComplaintInput,
+  parseComplaintPatch,
   percentChange,
   productKeyOf,
   productStats,
   riyadhDay,
   shouldSendAlert,
+  splitEditedBy,
   type ComplaintRecord,
 } from '../rules';
 
@@ -35,6 +40,66 @@ test('complaints API key: none without bearer, invalid when wrong or unset, vali
     if (previous === undefined) delete process.env.COMPLAINTS_API_KEY;
     else process.env.COMPLAINTS_API_KEY = previous;
   }
+});
+
+test('complaints API key: the expenses key of the same integration also works', () => {
+  const previous = [process.env.COMPLAINTS_API_KEY, process.env.EXPENSES_API_KEY];
+  try {
+    delete process.env.COMPLAINTS_API_KEY;
+    process.env.EXPENSES_API_KEY = 'test-expenses-key';
+    assert.equal(complaintsApiKeyAuth(req('Bearer test-expenses-key')), 'valid');
+    assert.equal(complaintsApiKeyAuth(req('Bearer test-expenses-kex')), 'invalid');
+    assert.equal(complaintsApiKeyAuth(req('Bearer ')), 'invalid');
+  } finally {
+    for (const [i, name] of ['COMPLAINTS_API_KEY', 'EXPENSES_API_KEY'].entries()) {
+      if (previous[i] === undefined) delete process.env[name];
+      else process.env[name] = previous[i];
+    }
+  }
+});
+
+const fieldOf = (run: () => unknown) => {
+  try {
+    run();
+  } catch (error) {
+    return error instanceof ComplaintError ? [error.status, error.field] : error;
+  }
+  return 'no error';
+};
+
+test('edit: only sent fields come back, null clears, bad field is named', () => {
+  assert.deepEqual(parseComplaintPatch({ description: ' جديد ', size: null, sku: 'ab-1' }), { description: 'جديد', size: null, sku: 'AB-1' });
+  assert.deepEqual(parseComplaintPatch({ tags: null, attachments: null, severity: null, orderNumber: '#١٢' }), { tags: [], attachments: [], severity: 'normal', orderNumber: '12' });
+  assert.deepEqual(fieldOf(() => parseComplaintPatch({ description: null })), [400, 'description']);
+  assert.deepEqual(fieldOf(() => parseComplaintPatch({ category: null })), [400, 'category']);
+  assert.deepEqual(fieldOf(() => parseComplaintPatch({ category: 'ship' })), [400, 'category']);
+  assert.deepEqual(fieldOf(() => parseComplaintPatch({ size: 'x'.repeat(31) })), [400, 'size']);
+  for (const f of ['resolution', 'status', 'reviewNote', 'archived']) assert.deepEqual(fieldOf(() => parseComplaintPatch({ [f]: 'x' })), [400, f]);
+  assert.throws(() => parseComplaintPatch({}), ComplaintError);
+});
+
+test('editedBy: from the API key only', () => {
+  assert.deepEqual(splitEditedBy({ size: 'L', editedBy: ' سارة ' }, true), { data: { size: 'L' }, editedBy: 'سارة' });
+  assert.deepEqual(fieldOf(() => splitEditedBy({ size: 'L', editedBy: 'x' }, false)), [400, 'editedBy']);
+  assert.throws(() => splitEditedBy(null, true), ComplaintError);
+});
+
+test('edit log: only real changes, whatever the JSON key order', () => {
+  const before = { size: 'L', tags: ['a'], attachments: [{ url: 'u', type: 'image' }] };
+  assert.deepEqual(diffFields(before, { size: 'XL', tags: ['a'], attachments: [{ type: 'image', url: 'u' }], request: undefined }), [{ field: 'size', old: 'L', new: 'XL' }]);
+  assert.deepEqual(diffFields({ attachments: null }, { attachments: [] }).length, 1);
+});
+
+test('shipping complaints go to the shipping tab; old rows keep their label', () => {
+  assert.throws(() => parseComplaintInput({ orderNumber: '1', category: 'ship', description: 'x' }), /shipments/);
+  assert.equal(categoryOf('ship').name, 'تأخر أو مشكلة في الشحن');
+  assert.ok(!COMPLAINT_CATEGORIES.some((c) => (c.id as string) === 'ship'));
+});
+
+test('attachments: an uploaded file path is accepted, other relative paths are not', () => {
+  const parse = (url: string) => parseComplaintPatch({ attachments: [{ url, type: 'image' }] });
+  assert.equal(parse('/api/complaints/files/cabc123').attachments![0].url, '/api/complaints/files/cabc123');
+  for (const bad of ['/api/complaints/files/../x', '/api/complaints/files/', '/login', 'javascript:alert(1)']) assert.deepEqual(fieldOf(() => parse(bad)), [400, 'attachments']);
 });
 
 test('input: minimal valid body, defaults and cleaning', () => {
@@ -101,6 +166,8 @@ const rec = (over: Partial<ComplaintRecord>): ComplaintRecord => ({
   customerName: null,
   customerPhone: null,
   customerCity: null,
+  archivedAt: null,
+  archivedBy: null,
   sku: null,
   sallaProductId: null,
   productName: null,

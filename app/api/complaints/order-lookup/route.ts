@@ -5,10 +5,10 @@ import { lookupOrder } from '@/app/lib/complaints/service';
 
 export const runtime = 'nodejs';
 
-/** GET ?ref=: customer and products of a synced Salla order, for the add form. */
+/** GET ?ref=: customer and products of a synced Salla order, for the add form and the Bearer key. */
 export async function GET(request: NextRequest) {
   try {
-    await complaintsActor(request, { allowApiKey: false });
+    await complaintsActor(request, { allowApiKey: true });
     const ref = cleanOrderNumber(new URL(request.url).searchParams.get('ref'));
     if (!ref) throw new ComplaintError('أدخل رقم الطلب');
     const order = await lookupOrder(ref);

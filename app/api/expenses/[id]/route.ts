@@ -4,7 +4,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/app/lib/auth';
 import { hasServiceAccess } from '@/app/lib/service-access';
 import { EXPENSES_API_CREATOR, errorResponse, expenseApiKeyAuth } from '@/app/lib/expenses/auth';
-import { parseExternalStatusUpdate, parseSenderName } from '@/app/lib/expenses/external-api';
+import { parseExpenseDate, parseExternalPatch, parseSenderName } from '@/app/lib/expenses/external-api';
 import { ExpenseError } from '@/app/lib/expenses/domain';
 
 // GET /api/expenses/[id] - Get a single expense
@@ -57,7 +57,7 @@ export async function PATCH(
 ) {
   const keyAuth = expenseApiKeyAuth(request);
   if (keyAuth === 'invalid') return NextResponse.json({ error: 'مفتاح API غير صالح' }, { status: 401 });
-  if (keyAuth === 'valid') return updateStatusFromApiKey(request, (await context.params).id);
+  if (keyAuth === 'valid') return updateFromApiKey(request, (await context.params).id);
   try {
     const { id } = await context.params;
     const session = await getServerSession(authOptions);
@@ -88,8 +88,10 @@ export async function PATCH(
       status,
     } = body;
     let senderName: string | null | undefined;
+    let date: Date | undefined;
     try {
       senderName = parseSenderName(body.senderName);
+      if (expenseDate !== undefined) date = parseExpenseDate(expenseDate);
     } catch (error) {
       if (error instanceof ExpenseError) return errorResponse(error);
       throw error;
@@ -122,8 +124,7 @@ export async function PATCH(
     if (amount !== undefined) updatedData.amount = amount;
     if (currency !== undefined) updatedData.currency = currency;
     if (category !== undefined) updatedData.category = category;
-    if (expenseDate !== undefined)
-      updatedData.expenseDate = new Date(expenseDate);
+    if (date) updatedData.expenseDate = date;
     if (attachments !== undefined) updatedData.attachments = attachments;
     if (notes !== undefined) updatedData.notes = notes;
     if (senderName !== undefined) updatedData.senderName = senderName;
@@ -153,8 +154,8 @@ export async function PATCH(
   }
 }
 
-// API-key integration: status (approved / rejected, recorded as approvedBy "maleha") and/or senderName.
-async function updateStatusFromApiKey(request: NextRequest, id: string) {
+// API-key integration: status (approved / rejected, recorded as approvedBy "maleha"), or edits that leave the status alone.
+async function updateFromApiKey(request: NextRequest, id: string) {
   try {
     let body: unknown;
     try {
@@ -162,14 +163,14 @@ async function updateStatusFromApiKey(request: NextRequest, id: string) {
     } catch {
       return NextResponse.json({ error: 'الطلب يجب أن يكون JSON صالحاً' }, { status: 400 });
     }
-    const { status, senderName } = parseExternalStatusUpdate(body);
+    const { status, ...fields } = parseExternalPatch(body);
     const existing = await prisma.expense.findUnique({ where: { id }, select: { id: true } });
     if (!existing) return NextResponse.json({ error: 'المصروف غير موجود' }, { status: 404 });
     const expense = await prisma.expense.update({
       where: { id },
       data: {
         ...(status ? { status, approvedBy: EXPENSES_API_CREATOR, approvedAt: new Date() } : {}),
-        ...(senderName !== undefined ? { senderName } : {}),
+        ...fields,
       },
     });
     return NextResponse.json(expense);
@@ -217,9 +218,10 @@ export async function DELETE(
     }
 
     // Delete expense
-    await prisma.expense.delete({
-      where: { id },
-    });
+    await prisma.$transaction([
+      prisma.uploadedFile.deleteMany({ where: { ownerType: 'expense', ownerId: id } }),
+      prisma.expense.delete({ where: { id } }),
+    ]);
 
     return NextResponse.json({ message: 'تم حذف المصروف بنجاح' });
   } catch (error) {

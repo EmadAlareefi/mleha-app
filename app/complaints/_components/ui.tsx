@@ -1,7 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { FileText, Package } from 'lucide-react';
+import { FileText, Package, Paperclip, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { RESOLUTIONS, categoryOf, isResolution, type ComplaintAttachment, type Level } from '@/app/lib/complaints/rules';
 import { severityLabel } from '../shared';
@@ -150,7 +150,7 @@ export function Attachments({ items }: { items: ComplaintAttachment[] }) {
       {items.map((a, i) => {
         if (a.type === 'image') {
           return (
-            <a key={i} href={a.url} target="_blank" rel="noreferrer" className="block size-[72px] overflow-hidden rounded-xl bg-[#F0E6D6]" title="صورة">
+            <a key={i} href={a.url} target="_blank" rel="noreferrer" className="block size-[72px] overflow-hidden rounded-xl bg-[#F0E6D6]" title={a.name ?? 'صورة'}>
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={a.url} alt="مرفق" loading="lazy" className="size-full object-cover" />
             </a>
@@ -161,10 +161,40 @@ export function Attachments({ items }: { items: ComplaintAttachment[] }) {
         return (
           <a key={i} href={a.url} target="_blank" rel="noreferrer" className="flex min-h-11 items-center gap-2 rounded-xl bg-[#F0E6D6] px-3.5 text-[12.5px] font-bold text-[#6F5636]">
             <FileText className="size-4" />
-            ملف
+            <span className="max-w-[200px] truncate">{a.name ?? 'ملف'}</span>
           </a>
         );
       })}
+    </div>
+  );
+}
+
+/** Chosen files, uploaded when the form is saved. */
+export function FilePicker({ files, onChange }: { files: File[]; onChange: (files: File[]) => void }) {
+  return (
+    <div className="grid gap-2">
+      <label className={cn(btnGhost, 'w-max cursor-pointer text-sm focus-within:outline-2 focus-within:outline-[#8A6D47]')}>
+        <Paperclip className="size-4" />
+        اختر صورًا أو ملفات
+        <input
+          type="file"
+          multiple
+          accept="image/*,audio/*,video/*,application/pdf"
+          className="sr-only"
+          onChange={(e) => {
+            onChange([...files, ...Array.from(e.target.files ?? [])]);
+            e.target.value = '';
+          }}
+        />
+      </label>
+      {files.map((f, i) => (
+        <span key={`${f.name}-${i}`} className="flex items-center gap-2 rounded-xl bg-[#F0E6D6] px-3 py-1.5 text-[13px] font-normal">
+          <span className="min-w-0 flex-1 truncate">{f.name}</span>
+          <button type="button" aria-label={`إزالة ${f.name}`} className="grid size-7 place-items-center" onClick={() => onChange(files.filter((_, n) => n !== i))}>
+            <X className="size-4" />
+          </button>
+        </span>
+      ))}
     </div>
   );
 }

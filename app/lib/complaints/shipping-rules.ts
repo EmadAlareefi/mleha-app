@@ -179,7 +179,7 @@ export function detectShipmentProblem(args: {
   expectedDays: number;
   now: Date;
   /**
-   * Salla says delivered/completed/returned. Older SMSA shipments miss scans,
+   * Salla says delivered/returned (ARRIVED_ORDER_STATUSES). Older SMSA shipments miss scans,
    * so without a carrier delivery scan such a shipment is not called stalled
    * or late.
    */
@@ -229,8 +229,16 @@ export function detectShipmentProblem(args: {
   return null;
 }
 
-/** Salla order statuses after which the carrier leg is over. */
-export const DONE_ORDER_STATUSES = new Set(['delivered', 'completed', 'restored', 'restoring', 'canceled', 'cancelled']);
+/**
+ * Salla order statuses after which the carrier leg is over. «تم التنفيذ»
+ * (`completed`) is not one: the order gets it when it is packed, before the
+ * carrier picks it up.
+ */
+export const DONE_ORDER_STATUSES = new Set(['delivered', 'restored', 'restoring', 'canceled', 'cancelled']);
+/** Statuses that explain missing scans, so the shipment is not called stalled or late. */
+export const ARRIVED_ORDER_STATUSES = new Set(['delivered', 'restored', 'restoring']);
+/** Raise when the rules for "finished" change: shipments judged by older rules are checked again. */
+export const FINISH_RULE_VERSION = 2;
 
 /** No more movements expected: delivered, returned or cancelled (or Salla says so). */
 export function shipmentFinished(carrier: Carrier, movements: Movement[], orderStatus: string | null): boolean {
@@ -278,6 +286,13 @@ const str = (v: unknown, key: string, max: number): string | null => {
   return t || null;
 };
 
+function parseShipType(raw: string | null): ShipType | null {
+  if (!raw) return null;
+  const found = SHIP_TYPES.find((t) => t.id === raw.toLowerCase() || t.name === raw);
+  if (!found) throw new ComplaintError(`نوع غير معروف: ${raw}. المسموح: ${SHIP_TYPES.map((t) => t.id).join(', ')}`);
+  return found.id;
+}
+
 export function parseShipmentReport(body: unknown): ShipmentReportInput {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ComplaintError('جسم الطلب يجب أن يكون JSON');
   const data = body as Record<string, unknown>;
@@ -288,13 +303,7 @@ export function parseShipmentReport(body: unknown): ShipmentReportInput {
   if (!trackingNumber && !orderNumber) throw new ComplaintError('أدخل رقم الشحنة أو رقم الطلب');
   const description = str(data.description, 'description', 5000);
   if (!description) throw new ComplaintError('وصف المشكلة مطلوب (description)');
-  const rawType = str(data.type, 'type', 40);
-  let type: ShipType | null = null;
-  if (rawType) {
-    const found = SHIP_TYPES.find((t) => t.id === rawType.toLowerCase() || t.name === rawType);
-    if (!found) throw new ComplaintError(`نوع غير معروف: ${rawType}. المسموح: ${SHIP_TYPES.map((t) => t.id).join(', ')}`);
-    type = found.id;
-  }
+  const type = parseShipType(str(data.type, 'type', 40));
   return {
     trackingNumber,
     orderNumber,
@@ -304,6 +313,40 @@ export function parseShipmentReport(body: unknown): ShipmentReportInput {
     attachments: parseAttachments(data.attachments),
     externalId: str(data.externalId, 'externalId', 120),
   };
+}
+
+const SHIPMENT_PATCH_FIELDS = ['description', 'type', 'reportId'];
+
+/** API-key edit of an employee's report: its text and the problem type, never the claim. */
+export function parseShipmentPatch(data: Record<string, unknown>): { description?: string; type?: ShipType; reportId: string | null } {
+  const unknown = Object.keys(data).find((k) => !SHIPMENT_PATCH_FIELDS.includes(k));
+  if (unknown) throw new ComplaintError(`حقل غير مسموح: ${unknown}. المسموح: ${SHIPMENT_PATCH_FIELDS.join(', ')}`, 400, unknown);
+  if (data.description === undefined && data.type === undefined) throw new ComplaintError('أرسل description أو type');
+  const out: { description?: string; type?: ShipType; reportId: string | null } = { reportId: null };
+  const read = <T>(field: string, parse: () => T): T => {
+    try {
+      return parse();
+    } catch (error) {
+      if (error instanceof ComplaintError) throw new ComplaintError(error.message, error.status, field);
+      throw error;
+    }
+  };
+  out.reportId = read('reportId', () => str(data.reportId, 'reportId', 40));
+  if (data.description !== undefined) {
+    out.description = read('description', () => {
+      const value = str(data.description, 'description', 5000);
+      if (!value) throw new ComplaintError('وصف المشكلة مطلوب (description)');
+      return value;
+    });
+  }
+  if (data.type !== undefined) {
+    out.type = read('type', () => {
+      const type = parseShipType(str(data.type, 'type', 40));
+      if (!type) throw new ComplaintError('نوع المشكلة مطلوب (type)');
+      return type;
+    });
+  }
+  return out;
 }
 
 export type ClaimFields = {

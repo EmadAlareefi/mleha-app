@@ -5,7 +5,7 @@ import { authOptions } from '@/app/lib/auth';
 import { hasServiceAccess } from '@/app/lib/service-access';
 import { Prisma } from '@prisma/client';
 import { EXPENSES_API_CREATOR, errorResponse, expenseApiKeyAuth } from '@/app/lib/expenses/auth';
-import { parseDateRange, parseExternalExpense, parseSenderName } from '@/app/lib/expenses/external-api';
+import { parseDateRange, parseExpenseDate, parseExternalExpense, parseSenderName } from '@/app/lib/expenses/external-api';
 import { ExpenseError } from '@/app/lib/expenses/domain';
 
 const invalidKey = () => NextResponse.json({ error: 'مفتاح API غير صالح' }, { status: 401 });
@@ -72,9 +72,8 @@ export async function GET(request: NextRequest) {
     const [expenses, total] = await Promise.all([
       prisma.expense.findMany({
         where,
-        orderBy: {
-          expenseDate: 'desc',
-        },
+        // id breaks ties, so paging never repeats or skips a row.
+        orderBy: [{ expenseDate: 'desc' }, { id: 'desc' }],
         take: limit,
         skip: offset,
       }),
@@ -145,8 +144,10 @@ export async function POST(request: NextRequest) {
       notes,
     } = body;
     let senderName: string | null | undefined;
+    let date = new Date();
     try {
       senderName = parseSenderName(body.senderName);
+      if (expenseDate) date = parseExpenseDate(expenseDate);
     } catch (error) {
       if (error instanceof ExpenseError) return errorResponse(error);
       throw error;
@@ -176,7 +177,7 @@ export async function POST(request: NextRequest) {
         amount,
         currency: currency || 'SAR',
         category,
-        expenseDate: expenseDate ? new Date(expenseDate) : new Date(),
+        expenseDate: date,
         attachments,
         notes,
         senderName: senderName ?? undefined,
@@ -199,7 +200,7 @@ export async function POST(request: NextRequest) {
 }
 
 // API-key integration: create. Always pending, always createdBy "maleha"; the key may
-// then approve/reject via PATCH /api/expenses/[id]; edits and deletes stay staff-only.
+// then approve/reject or edit it via PATCH /api/expenses/[id]; deletes stay staff-only.
 async function createFromApiKey(request: NextRequest) {
   try {
     let body: unknown;

@@ -6,16 +6,22 @@ import { getSallaProductBySku } from '@/app/lib/salla-api';
 import { resolveSallaMerchantId } from '@/app/api/salla/products/merchant';
 import { getZokoTemplates, sendWhatsAppTemplateByType } from '@/app/lib/zoko';
 import { normalizeE164Phone } from '@/app/lib/phone';
+import { storeUploads, type Upload } from '@/app/lib/uploaded-files';
 import {
   ALERT_WINDOW_DAYS,
+  COMPLAINT_FILE_PATH,
   ComplaintError,
   DEFAULT_ALERT_THRESHOLD,
+  diffFields,
   isResolution,
   productKeyOf,
   shouldSendAlert,
   type ComplaintAttachment,
   type ComplaintInput,
+  type ComplaintPatch,
   type ComplaintRecord,
+  type EditRecord,
+  type FieldChange,
 } from './rules';
 
 export const COMPLAINTS_ALERT_SETTINGS = {
@@ -60,6 +66,8 @@ export function toRecord(c: Complaint): ComplaintRecord {
     tags: c.tags ?? [],
     resolution: isResolution(c.resolution) ? c.resolution : null,
     resolutionGiven: c.resolutionGiven,
+    archivedAt: c.archivedAt?.toISOString() ?? null,
+    archivedBy: c.archivedBy,
     complaintDate: c.complaintDate.toISOString(),
     createdAt: c.createdAt.toISOString(),
   };
@@ -198,8 +206,8 @@ async function checkProductAlert(c: Complaint): Promise<AlertOutcome> {
   const now = new Date();
   const since = new Date(now.getTime() - ALERT_WINDOW_DAYS * DAY_MS);
   const where: Prisma.ComplaintWhereInput = c.sallaProductId
-    ? { sallaProductId: c.sallaProductId, complaintDate: { gte: since } }
-    : { sku: c.sku, sallaProductId: null, complaintDate: { gte: since } };
+    ? { sallaProductId: c.sallaProductId, archivedAt: null, complaintDate: { gte: since } }
+    : { sku: c.sku, sallaProductId: null, archivedAt: null, complaintDate: { gte: since } };
 
   const [count, threshold, lastSent] = await Promise.all([
     prisma.complaint.count({ where }),
@@ -250,6 +258,7 @@ export async function listComplaints(opts: { days: number; status?: 'new' | 'rev
   const since = new Date(Date.now() - opts.days * DAY_MS);
   const rows = await prisma.complaint.findMany({
     where: {
+      archivedAt: null,
       ...(opts.status ? { status: opts.status } : {}),
       // Every unreviewed complaint, plus everything recent.
       OR: [{ complaintDate: { gte: since } }, ...(opts.status === 'reviewed' ? [] : [{ status: 'new' }])],
@@ -260,16 +269,31 @@ export async function listComplaints(opts: { days: number; status?: 'new' | 'rev
   return rows.map(toRecord);
 }
 
+/** Every complaint on one order, whatever its date. */
+export async function listOrderComplaints(ref: string) {
+  const order = await lookupOrder(ref);
+  const rows = await prisma.complaint.findMany({
+    where: { archivedAt: null, OR: [{ orderNumber: ref }, ...(order ? [{ sallaOrderId: order.orderId }] : [])] },
+    orderBy: { complaintDate: 'desc' },
+  });
+  return rows.map(toRecord);
+}
+
+export async function listArchivedComplaints() {
+  const rows = await prisma.complaint.findMany({ where: { archivedAt: { not: null } }, orderBy: { archivedAt: 'desc' }, take: 500 });
+  return rows.map(toRecord);
+}
+
 export async function reviewComplaints(args: { ids: string[]; note: string | null; reviewer: string; undo: boolean }) {
   const ids = [...new Set(args.ids)].slice(0, 500);
   if (!ids.length) throw new ComplaintError('لم تُحدد أي شكوى');
   const result = args.undo
     ? await prisma.complaint.updateMany({
-        where: { id: { in: ids }, status: 'reviewed' },
+        where: { id: { in: ids }, status: 'reviewed', archivedAt: null },
         data: { status: 'new', reviewedBy: null, reviewedAt: null, reviewNote: null, resolution: null, resolutionGiven: null },
       })
     : await prisma.complaint.updateMany({
-        where: { id: { in: ids }, status: 'new' },
+        where: { id: { in: ids }, status: 'new', archivedAt: null },
         data: { status: 'reviewed', reviewedBy: args.reviewer, reviewedAt: new Date(), reviewNote: args.note, resolution: 'proc', resolutionGiven: null },
       });
   return result.count;
@@ -284,6 +308,7 @@ export async function setResolution(id: string, body: unknown): Promise<Complain
   if (!isResolution(data.resolution)) throw new ComplaintError('حالة الحل غير صالحة');
   const current = await prisma.complaint.findUnique({ where: { id } });
   if (!current) throw new ComplaintError('الشكوى غير موجودة', 404);
+  if (current.archivedAt) throw new ComplaintError('الشكوى مؤرشفة', 409);
   if (current.status === 'new') throw new ComplaintError('راجع الشكوى أولًا');
   let given: string | null = null;
   if (data.resolution === 'solved') {
@@ -294,6 +319,134 @@ export async function setResolution(id: string, body: unknown): Promise<Complain
   }
   const updated = await prisma.complaint.update({ where: { id }, data: { resolution: data.resolution, resolutionGiven: given } });
   return toRecord(updated);
+}
+
+// ---------------------------------------------------------------- edits
+
+export type Editor = { name: string; viaApi: boolean };
+
+export async function logEdit(tx: Prisma.TransactionClient, entityType: 'complaint' | 'shipment', entityId: string, editor: Editor, changes: FieldChange[]) {
+  await tx.complaintEdit.create({
+    data: { entityType, entityId, changes: changes as unknown as Prisma.InputJsonValue, editedBy: editor.name, viaApi: editor.viaApi },
+  });
+}
+
+export async function listEdits(entityType: 'complaint' | 'shipment', entityId: string): Promise<EditRecord[]> {
+  const rows = await prisma.complaintEdit.findMany({ where: { entityType, entityId }, orderBy: { createdAt: 'desc' }, take: 200 });
+  return rows.map((r) => ({
+    id: r.id,
+    changes: r.changes as unknown as FieldChange[],
+    editedBy: r.editedBy,
+    viaApi: r.viaApi,
+    createdAt: r.createdAt.toISOString(),
+  }));
+}
+
+/** Reads and locks the row, so two edits at once cannot overwrite each other or log a stale old value. */
+async function lockComplaint(tx: Prisma.TransactionClient, id: string): Promise<Complaint> {
+  await tx.$queryRaw`SELECT id FROM "Complaint" WHERE id = ${id} FOR UPDATE`;
+  const row = await tx.complaint.findUnique({ where: { id } });
+  if (!row) throw new ComplaintError('الشكوى غير موجودة', 404);
+  return row;
+}
+
+function assertEditable(c: Complaint) {
+  if (c.archivedAt) throw new ComplaintError('الشكوى مؤرشفة', 409);
+}
+
+export async function getComplaint(id: string) {
+  const [row, edits] = await Promise.all([prisma.complaint.findUnique({ where: { id } }), listEdits('complaint', id)]);
+  if (!row) throw new ComplaintError('الشكوى غير موجودة', 404);
+  return { complaint: toRecord(row), edits };
+}
+
+/** Changes the sent fields; a new order or SKU also refreshes the customer or product from Salla. */
+export async function editComplaint(id: string, patch: ComplaintPatch, editor: Editor): Promise<ComplaintRecord> {
+  const current = await prisma.complaint.findUnique({ where: { id } });
+  if (!current) throw new ComplaintError('الشكوى غير موجودة', 404);
+  assertEditable(current);
+
+  // Salla lookups stay outside the transaction: they can take seconds.
+  const data: Prisma.ComplaintUpdateInput = { ...patch, attachments: patch.attachments as unknown as Prisma.InputJsonValue | undefined };
+  const orderChanged = patch.orderNumber !== undefined && patch.orderNumber !== current.orderNumber;
+  const skuChanged = patch.sku !== undefined && patch.sku !== current.sku;
+  const orderRef = patch.orderNumber !== undefined ? patch.orderNumber : current.orderNumber;
+  const [order, product] = await Promise.all([
+    (orderChanged || skuChanged) && orderRef ? lookupOrder(orderRef) : Promise.resolve(null),
+    skuChanged && patch.sku ? lookupProduct(patch.sku) : Promise.resolve(null),
+  ]);
+  if (orderChanged) {
+    if (!patch.orderNumber) {
+      if (!current.customerPhone) throw new ComplaintError('لا يمكن إزالة رقم الطلب: لا يوجد جوال للعميلة', 400, 'orderNumber');
+      data.sallaOrderId = null;
+    } else {
+      // Saving an unknown number would leave the previous order's customer on the complaint.
+      if (!order) throw new ComplaintError('لم يُعثر على الطلب في سلة', 400, 'orderNumber');
+      Object.assign(data, {
+        orderNumber: order.orderNumber,
+        sallaOrderId: order.orderId,
+        customerName: order.customerName,
+        customerPhone: order.customerPhone ? normalizeE164Phone(order.customerPhone) || order.customerPhone : null,
+        customerCity: order.customerCity,
+      });
+    }
+  }
+  if (skuChanged) {
+    Object.assign(data, {
+      sallaProductId: product?.id ?? null,
+      productName: product?.name ?? order?.items.find((i) => i.sku === patch.sku)?.name ?? null,
+      productImageUrl: product?.imageUrl ?? null,
+    });
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const before = await lockComplaint(tx, id);
+    assertEditable(before);
+    const changes = diffFields(before as unknown as Record<string, unknown>, data as Record<string, unknown>);
+    if (!changes.length) return toRecord(before);
+    const updated = await tx.complaint.update({ where: { id }, data });
+    // The Salla ids and photo follow the order number and SKU; the log shows the readable values.
+    const shown = changes.filter((c) => !['sallaOrderId', 'sallaProductId', 'productImageUrl'].includes(c.field));
+    if (shown.length) await logEdit(tx, 'complaint', id, editor, shown);
+    return toRecord(updated);
+  });
+}
+
+export async function attachToComplaint(id: string, uploads: Upload[], editor: Editor): Promise<ComplaintRecord> {
+  return prisma.$transaction(
+    async (tx) => {
+      const before = await lockComplaint(tx, id);
+      assertEditable(before);
+      const files = await storeUploads(tx, { type: 'complaint', id, createdBy: editor.name }, uploads);
+      const old = toRecord(before).attachments;
+      const added = files
+        .map((f): ComplaintAttachment => {
+          const kind = f.contentType.split('/')[0];
+          return { type: kind === 'image' || kind === 'audio' || kind === 'video' ? kind : 'file', url: `${COMPLAINT_FILE_PATH}${f.id}`, name: f.name };
+        })
+        .filter((a) => !old.some((o) => o.url === a.url));
+      if (!added.length) return toRecord(before);
+      const next = [...old, ...added];
+      if (next.length > 20) throw new ComplaintError('الحد الأقصى 20 مرفقًا', 400, 'file');
+      const updated = await tx.complaint.update({ where: { id }, data: { attachments: next as unknown as Prisma.InputJsonValue } });
+      await logEdit(tx, 'complaint', id, editor, [{ field: 'attachments', old, new: next }]);
+      return toRecord(updated);
+    },
+    { timeout: 20_000 }
+  );
+}
+
+export async function setArchived(id: string, archived: boolean, editor: Editor): Promise<ComplaintRecord> {
+  return prisma.$transaction(async (tx) => {
+    const before = await lockComplaint(tx, id);
+    if (!!before.archivedAt === archived) return toRecord(before);
+    const updated = await tx.complaint.update({
+      where: { id },
+      data: { archivedAt: archived ? new Date() : null, archivedBy: archived ? editor.name : null },
+    });
+    await logEdit(tx, 'complaint', id, editor, [{ field: 'archived', old: !archived, new: archived }]);
+    return toRecord(updated);
+  });
 }
 
 // ---------------------------------------------------------------- product fixes
