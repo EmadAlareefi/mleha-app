@@ -4,13 +4,13 @@
  * Read-only:
  *   npm run shipping-info -- --step statuses
  *       List Salla order statuses (finds the hold status if it already exists).
- *   npm run shipping-info -- --step payload --order <id> --first A --middle B --last C [--district D] [--street S]
- *       Print the PUT /orders/{id} body the form would send, from the live order.
- *       Feed it to `npm run probe:order-manage -- --step put-order --order <id> --body '<json>' --confirm`.
  *   npm run shipping-info -- --step scan [--days 30]
  *       How many recent international orders would be held, and why.
  *
  * Write (add --confirm):
+ *   npm run shipping-info -- --step name --order <id> --first A --middle B --last C [--confirm]
+ *       Write the receiver name the way the form does and print the shipping fee
+ *       before and after. Without --confirm it only prints the body.
  *   npm run shipping-info -- --step create-status --confirm
  *       Create the "بانتظار استكمال بيانات الشحن" sub-status under "طلب جديد".
  */
@@ -68,29 +68,39 @@ async function main() {
     return;
   }
 
-  if (step === 'payload') {
+  if (step === 'name') {
     const orderId = arg('order');
     if (!orderId) throw new Error('Missing --order');
     const { fetchLiveOrder } = await import('@/app/lib/order-prep/salla-live');
-    const { buildOrderUpdatePayload, extractShippingInfo, findMissingFields, parseSubmission } = await import(
-      '@/app/lib/shipping-info/rules'
-    );
-    const live = await fetchLiveOrder(merchantId(), orderId);
-    if (live.kind !== 'ok') throw new Error(`Salla read failed: ${live.kind}`);
-    const info = extractShippingInfo(live.detail);
-    console.error('Current:', { ...info, missing: findMissingFields(info), status: live.statusName });
-    const parsed = parseSubmission({
-      firstName: arg('first'),
-      middleName: arg('middle'),
-      lastName: arg('last'),
-      district: arg('district') ?? info.district,
-      street: arg('street') ?? info.street,
-      buildingNumber: info.buildingNumber,
-      postalCode: info.postalCode,
-      addressLine2: info.addressLine2,
-    });
+    const { addressDiffers, buildReceiverUpdatePayload, extractShippingInfo, feeDropped, parseSubmission, shippingFeeOf } =
+      await import('@/app/lib/shipping-info/rules');
+    const read = async () => {
+      const [live, shipments] = await Promise.all([
+        fetchLiveOrder(merchantId(), orderId),
+        sallaMakeRequest<{ data: any[] }>(merchantId(), `/orders/${orderId}/shipments`, { throwOnError: true }),
+      ]);
+      if (live.kind !== 'ok') throw new Error(`Salla read failed: ${live.kind}`);
+      const outbound = (shipments?.data ?? []).filter((s) => s?.type !== 'return' && s?.ship_to);
+      return { ...live.detail, shipments: outbound } as Record<string, any>;
+    };
+    const report = (label: string, order: Record<string, any>) =>
+      console.log(label, { ...extractShippingInfo(order), fee: shippingFeeOf(order), total: order.amounts?.total, courier: order.shipments[0]?.courier_name });
+    const before = await read();
+    report('Before:', before);
+    const info = extractShippingInfo(before);
+    const parsed = parseSubmission({ ...info, firstName: arg('first'), middleName: arg('middle'), lastName: arg('last') });
     if (!parsed.ok) throw new Error(`Incomplete: ${parsed.errors.join(', ')}`);
-    console.log(JSON.stringify(buildOrderUpdatePayload(live.detail, parsed.value)));
+    if (addressDiffers(before, parsed.value)) throw new Error('Address would differ; this step only changes the name');
+    const body = buildReceiverUpdatePayload(before, parsed.value);
+    console.log('PUT body:', JSON.stringify(body));
+    if (!has('confirm')) {
+      console.log('Dry run. Add --confirm to write.');
+      return;
+    }
+    await sallaMakeRequest(merchantId(), `/orders/${orderId}`, { method: 'PUT', body: JSON.stringify(body), throwOnError: true });
+    const after = await read();
+    report('After:', after);
+    console.log(feeDropped(shippingFeeOf(before), shippingFeeOf(after)) ? 'FEE DROPPED' : 'Fee kept');
     return;
   }
 

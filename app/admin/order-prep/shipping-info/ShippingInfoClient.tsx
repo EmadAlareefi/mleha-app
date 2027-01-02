@@ -25,6 +25,8 @@ type Row = {
   resolvedByName: string | null;
   createdAt: string;
   updatedAt: string;
+  submitted: Record<string, string> | null;
+  fee: { before: number | null; after: number | null; currency: string } | null;
 };
 
 type Board = {
@@ -34,17 +36,27 @@ type Board = {
   recent: Row[];
 };
 
-type Action = 'resend' | 'retry' | 'release';
+type Action = 'resend' | 'retry' | 'confirm' | 'release';
 
 const REFRESH_MS = 30_000;
 const STAFF_AFTER_MS = 48 * 60 * 60_000;
 const since = (iso: string | null) => (iso ? formatAgeAr(Math.max(0, Date.now() - Date.parse(iso))) : '—');
 
 const MISSING: Record<string, string> = { name: 'الاسم الثلاثي', district: 'الحي', street: 'الشارع' };
+const ADDRESS: Array<[string, string]> = [
+  ['district', 'الحي'],
+  ['street', 'الشارع'],
+  ['buildingNumber', 'رقم المبنى'],
+  ['postalCode', 'الرمز البريدي'],
+  ['addressLine2', 'تفاصيل إضافية'],
+];
+const isStaffStatus = (status: string) => status === 'needs_address' || status === 'fee_dropped';
 const STATUS: Record<string, string> = {
   pending: 'بانتظار العميلة',
   applying: 'قيد التحديث في سلة',
   failed: 'فشل التحديث في سلة',
+  needs_address: 'العنوان يحتاج إدخالًا في سلة',
+  fee_dropped: 'انخفضت رسوم الشحن',
   awaiting_payment: 'بانتظار دفع فرق الشحن',
   applied: 'اكتمل وعاد للطلبات الجديدة',
   released: 'أُطلق بدون تعديل',
@@ -117,11 +129,11 @@ export default function ShippingInfoClient() {
 
   const { settings } = board;
   const needsStaff = board.open.filter(
-    (row) => row.status === 'failed' || row.status === 'awaiting_payment' || Date.now() - Date.parse(row.createdAt) > STAFF_AFTER_MS || row.sendError,
+    (row) => row.status === 'failed' || isStaffStatus(row.status) || row.status === 'awaiting_payment' || Date.now() - Date.parse(row.createdAt) > STAFF_AFTER_MS || row.sendError,
   );
   const waiting = board.open.filter((row) => !needsStaff.includes(row));
 
-  const actionLabel: Record<Action, string> = { resend: 'إعادة إرسال الرابط', retry: 'إعادة المحاولة في سلة', release: 'إطلاق بدون تعديل' };
+  const actionLabel: Record<Action, string> = { resend: 'إعادة إرسال الرابط', retry: 'إعادة المحاولة في سلة', confirm: 'تم التعديل في سلة', release: 'إطلاق بدون تعديل' };
 
   const card = (row: Row, withActions = true) => (
     <div key={row.id} className="rounded-xl border border-neutral-200 bg-white p-4">
@@ -139,12 +151,30 @@ export default function ShippingInfoClient() {
         <div>موقوف منذ: {since(row.createdAt)}</div>
         <div>الحالة في سلة: {row.holdStatusSet ? 'بانتظار استكمال البيانات' : 'لم تتغير (موقوف في التطبيق فقط)'}</div>
       </div>
+      {isStaffStatus(row.status) && row.submitted ? (
+        <div className="mt-3 rounded-lg bg-sky-50 p-3 text-sm text-sky-900">
+          <div className="font-semibold">العنوان الذي أرسلته العميلة — أدخليه في سلة</div>
+          {ADDRESS.filter(([key]) => row.submitted?.[key]).map(([key, label]) => (
+            <div key={key}>
+              {label}: <span className="select-all">{row.submitted?.[key]}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {isStaffStatus(row.status) && row.fee && row.fee.before !== null ? (
+        <div className={`mt-2 rounded px-2 py-1 text-sm ${row.status === 'fee_dropped' ? 'bg-rose-50 text-rose-700' : 'bg-neutral-50 text-neutral-700'}`}>
+          {row.status === 'fee_dropped'
+            ? `رسوم الشحن كانت ${row.fee.before} ${row.fee.currency} وأصبحت ${row.fee.after} ${row.fee.currency}. العميلة دفعت الرسوم، فلا تعيدي الفرق لها.`
+            : `يجب أن تبقى رسوم الشحن في سلة: ${row.fee.before} ${row.fee.currency}`}
+        </div>
+      ) : null}
       {row.sendError ? <div className="mt-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-800">خطأ الإرسال: {row.sendError}</div> : null}
       {row.lastError ? <div className="mt-2 rounded bg-rose-50 px-2 py-1 text-xs text-rose-700">آخر خطأ: {row.lastError}</div> : null}
       {withActions ? (
       <div className="mt-3 flex flex-wrap gap-2">
-        {(['resend', 'retry', 'release'] as Action[])
-          .filter((action) => action !== 'retry' || row.submittedAt)
+        {(['resend', 'retry', 'confirm', 'release'] as Action[])
+          .filter((action) => action !== 'retry' || (row.submittedAt && !isStaffStatus(row.status)))
+          .filter((action) => action !== 'confirm' || isStaffStatus(row.status))
           .filter((action) => action !== 'resend' || !row.submittedAt)
           .map((action) => (
             <button
@@ -222,7 +252,7 @@ export default function ShippingInfoClient() {
 
       <section className="space-y-3">
         <h2 className="font-semibold">تحتاج متابعة ({needsStaff.length})</h2>
-        <p className="text-xs text-neutral-500">موقوفة أكثر من 48 ساعة، أو فشل تحديثها في سلة، أو تعذر إرسال الرسالة. تواصلي مع العميلة.</p>
+        <p className="text-xs text-neutral-500">موقوفة أكثر من 48 ساعة، أو فشل تحديثها في سلة، أو تعذر إرسال الرسالة، أو تحتاج إدخال العنوان في سلة.</p>
         {needsStaff.length === 0 ? <p className="text-sm text-neutral-400">لا يوجد</p> : needsStaff.map((row) => card(row))}
       </section>
 
@@ -241,10 +271,12 @@ export default function ShippingInfoClient() {
         title={pending ? actionLabel[pending.action] : ''}
         message={
           pending?.action === 'release'
-            ? 'سيعود الطلب لـ«طلب جديد» ويُجهّز بالبيانات الحالية الناقصة. متأكدة؟'
+            ? 'سيعود الطلب للتجهيز بالبيانات ورسوم الشحن الموجودة حاليًا في سلة. متأكدة؟'
             : pending?.action === 'resend'
               ? 'سيُرسل رابط استكمال البيانات للعميلة مرة أخرى عبر واتساب.'
-              : 'سيُعاد إرسال البيانات التي أدخلتها العميلة إلى سلة.'
+              : pending?.action === 'confirm'
+                ? 'سنتحقق من العنوان ورسوم الشحن في سلة، ثم يعود الطلب للتجهيز.'
+                : 'سيُعاد إرسال البيانات التي أدخلتها العميلة إلى سلة.'
         }
         confirmLabel="تأكيد"
         cancelLabel="تراجع"

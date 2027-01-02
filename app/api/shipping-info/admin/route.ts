@@ -5,8 +5,11 @@ import { requireBoardUser } from '@/app/lib/order-prep/route-auth';
 import { readJson } from '@/app/lib/order-prep/route-responses';
 import {
   applyShippingInfo,
+  confirmStaffUpdate,
+  feeCheckOf,
   releaseShippingInfoHold,
   sendShippingInfoMessage,
+  STAFF_STATUSES,
 } from '@/app/lib/shipping-info/service';
 import {
   getShippingInfoSettings,
@@ -25,12 +28,12 @@ export async function GET() {
   try {
     const [open, recent, settings] = await Promise.all([
       prisma.shippingInfoRequest.findMany({
-        where: { holdActive: true },
+        where: { OR: [{ holdActive: true }, { status: { in: STAFF_STATUSES } }] },
         orderBy: { createdAt: 'asc' },
         take: 300,
       }),
       prisma.shippingInfoRequest.findMany({
-        where: { holdActive: false },
+        where: { holdActive: false, status: { notIn: STAFF_STATUSES } },
         orderBy: { updatedAt: 'desc' },
         take: 30,
       }),
@@ -54,6 +57,9 @@ export async function GET() {
       resolvedByName: row.resolvedByName,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
+      // What staff must type into Salla, and the fee it must still show.
+      submitted: STAFF_STATUSES.includes(row.status) ? row.submittedData : null,
+      fee: feeCheckOf(row.submittedData),
     });
     return NextResponse.json({
       success: true,
@@ -68,7 +74,7 @@ export async function GET() {
   }
 }
 
-/** POST { action: 'resend' | 'retry' | 'release', id } or { action: 'settings', settings }. */
+/** POST { action: 'resend' | 'retry' | 'confirm' | 'release', id } or { action: 'settings', settings }. */
 export async function POST(request: Request) {
   const auth = await requireBoardUser();
   if ('response' in auth) return auth.response;
@@ -90,6 +96,11 @@ export async function POST(request: Request) {
     }
     if (body.action === 'retry') {
       const result = await applyShippingInfo(id);
+      return NextResponse.json({ success: result.ok, error: result.error });
+    }
+    if (body.action === 'confirm') {
+      const result = await confirmStaffUpdate(id, auth.actor.name);
+      log.info('Shipping-info: staff update confirmed', { id, by: auth.actor.name, ok: result.ok });
       return NextResponse.json({ success: result.ok, error: result.error });
     }
     if (body.action === 'release') {

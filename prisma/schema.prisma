@@ -2595,7 +2595,7 @@ model ShippingInfoRequest {
   merchantId       String
   orderId          String
   orderNumber      String?
-  status           String    @default("pending") // pending | applied | failed | released | cancelled
+  status           String    @default("pending") // pending | applying | needs_address | fee_dropped | awaiting_payment | applied | failed | released | cancelled
   holdActive       Boolean   @default(true)
   missingFields    String[]
   country          String?

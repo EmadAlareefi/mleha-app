@@ -150,7 +150,12 @@ const WORK: WorkSpec[] = [
     tone: 'warning',
     count: () =>
       prisma.shippingInfoRequest.count({
-        where: { holdActive: true, status: { in: ['pending', 'failed'] } },
+        where: {
+          OR: [
+            { holdActive: true, status: { in: ['pending', 'failed'] } },
+            { status: { in: ['needs_address', 'fee_dropped'] } },
+          ],
+        },
       }),
   },
   {

@@ -117,6 +117,17 @@ export function splitName(name: string): { firstName: string; middleName: string
   return { firstName: parts[0], middleName: parts.slice(1, -1).join(' '), lastName: parts[parts.length - 1] };
 }
 
+const FORM_MAX = {
+  firstName: 40,
+  middleName: 60,
+  lastName: 40,
+  district: 100,
+  street: 120,
+  buildingNumber: 30,
+  postalCode: 20,
+  addressLine2: 150,
+} as const;
+
 export type SubmissionError = 'first_name' | 'middle_name' | 'last_name' | 'district' | 'street';
 
 /** Cleans what the customer sent; returns the field errors when it is still incomplete. */
@@ -124,14 +135,14 @@ export function parseSubmission(
   input: Record<string, unknown>,
 ): { ok: true; value: ShippingInfoSubmission } | { ok: false; errors: SubmissionError[] } {
   const value: ShippingInfoSubmission = {
-    firstName: cleanText(input.firstName, 40),
-    middleName: cleanText(input.middleName, 60),
-    lastName: cleanText(input.lastName, 40),
-    district: cleanText(input.district, 100),
-    street: cleanText(input.street, 120),
-    buildingNumber: cleanText(input.buildingNumber, 30),
-    postalCode: cleanText(input.postalCode, 20),
-    addressLine2: cleanText(input.addressLine2, 150),
+    firstName: cleanText(input.firstName, FORM_MAX.firstName),
+    middleName: cleanText(input.middleName, FORM_MAX.middleName),
+    lastName: cleanText(input.lastName, FORM_MAX.lastName),
+    district: cleanText(input.district, FORM_MAX.district),
+    street: cleanText(input.street, FORM_MAX.street),
+    buildingNumber: cleanText(input.buildingNumber, FORM_MAX.buildingNumber),
+    postalCode: cleanText(input.postalCode, FORM_MAX.postalCode),
+    addressLine2: cleanText(input.addressLine2, FORM_MAX.addressLine2),
   };
   const errors: SubmissionError[] = [];
   if (nameParts(value.firstName).length === 0) errors.push('first_name');
@@ -145,17 +156,6 @@ export function parseSubmission(
 export const fullNameOf = (s: ShippingInfoSubmission): string =>
   [s.firstName, s.middleName, s.lastName].filter(Boolean).join(' ');
 
-const toInt = (value: unknown): number | undefined => {
-  const candidate = asRecord(value) ? (value as AnyRecord).id : value;
-  const parsed = typeof candidate === 'number' ? candidate : Number.parseInt(String(candidate ?? ''), 10);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
-};
-
-/**
- * Body for `PUT /orders/{id}`. Salla treats ship_to as a whole object, so the
- * current address is rebuilt from the stored order and the customer's answers
- * are laid over it. Country/city/district are Salla ids, never free text.
- */
 /** Dial prefixes of the countries the store ships to most; anything else falls back to the destination. */
 const DIAL_PREFIX_ISO: Array<[string, string]> = [
   ['966', 'SA'], ['971', 'AE'], ['965', 'KW'], ['968', 'OM'], ['974', 'QA'], ['973', 'BH'],
@@ -169,56 +169,50 @@ export function phoneCountryIso(phone: string): string {
   return DIAL_PREFIX_ISO.find(([prefix]) => digits.startsWith(prefix))?.[1] ?? '';
 }
 
-export function buildOrderUpdatePayload(raw: unknown, submission: ShippingInfoSubmission): AnyRecord {
-  const { address, shipment, receiver } = shipToSources(raw);
-  const current = extractShippingInfo(raw);
-  const name = fullNameOf(submission);
-
-  const postalCode = submission.postalCode || current.postalCode;
-  const buildingNumber = submission.buildingNumber || current.buildingNumber;
-  // Salla's ship_to has no second address line, so it goes into address_line.
-  const addressLine = [submission.street, submission.addressLine2, submission.district, current.city, current.countryCode]
-    .filter(Boolean)
-    .join(', ');
-
-  const geo = asRecord(address.geo_coordinates);
-  const lat = Number(geo?.lat ?? shipment.latitude);
-  const lng = Number(geo?.lng ?? shipment.longitude);
-
-  const shipTo: AnyRecord = {
-    country: toInt(shipment.country_id),
-    city: toInt(shipment.city_id),
-    district: toInt(shipment.district),
-    block: submission.district,
-    street_number: submission.street,
-    address_line: addressLine,
-    postal_code: postalCode,
-    short_address: cleanText(address.short_address ?? shipment.short_address),
-    building_number: buildingNumber,
-    additional_number: cleanText(address.additional_number ?? shipment.additional_number),
-    ...(Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0) ? { geo_coordinates: { lat, lng } } : {}),
-  };
-  for (const key of Object.keys(shipTo)) if (shipTo[key] === undefined) delete shipTo[key];
-
-  const receiverBody: AnyRecord = { name };
+/**
+ * Body for `PUT /orders/{id}`: the receiver only. Sending ship_to (which also
+ * needs courier_id) makes Salla re-quote the shipping fee, and it came back as
+ * free on paid orders (Dec 2026), so the address is never written from here.
+ */
+export function buildReceiverUpdatePayload(raw: unknown, submission: ShippingInfoSubmission): { receiver: AnyRecord } {
+  const { shipment, receiver } = shipToSources(raw);
+  const body: AnyRecord = { name: fullNameOf(submission) };
   // Salla rejects a bare "9665…" here; it wants the international form with "+".
   const rawPhone = cleanText(receiver.phone ?? shipment.phone, 30);
   const phone = /^\d{8,}$/.test(rawPhone) && !rawPhone.startsWith('0') ? `+${rawPhone}` : rawPhone;
-  if (phone) receiverBody.phone = phone;
+  if (phone) body.phone = phone;
   const email = cleanText(receiver.email ?? shipment.email, 120);
-  if (email) receiverBody.email = email;
+  if (email) body.email = email;
   // Salla's receiver.country_code is the phone's country, not the destination's
   // (a Saudi mobile shipping to the UAE is "SA").
-  const phoneCountry = phoneCountryIso(phone) || current.countryCode;
-  if (phoneCountry) receiverBody.country_code = phoneCountry;
-  receiverBody.notify = false;
-
-  // A ship_to change without the order's courier is refused ("بيانات الشحن غير صحيحة").
-  const order = orderOf(raw);
-  const firstShipment = Array.isArray(order.shipments) ? asRecord(order.shipments[0]) ?? {} : {};
-  const courierId = toInt(firstShipment.courier_id ?? asRecord(order.shipping)?.company?.id);
-  return { ...(courierId ? { courier_id: courierId } : {}), ship_to: shipTo, receiver: receiverBody };
+  const phoneCountry = phoneCountryIso(phone) || extractShippingInfo(raw).countryCode;
+  if (phoneCountry) body.country_code = phoneCountry;
+  body.notify = false;
+  return { receiver: body };
 }
+
+/** Did the customer give an address the order does not have? Fields left empty count as unchanged. */
+export function addressDiffers(raw: unknown, submission: ShippingInfoSubmission): boolean {
+  const current = extractShippingInfo(raw);
+  const fields = ['district', 'street', 'buildingNumber', 'postalCode', 'addressLine2'] as const;
+  return fields.some((field) => {
+    const wanted = cleanText(submission[field]).toLowerCase();
+    // The form caps each field, so compare only as much as it could hold.
+    return wanted !== '' && wanted !== cleanText(current[field]).toLowerCase().slice(0, Math.max(wanted.length, FORM_MAX[field]));
+  });
+}
+
+/** The order's shipping fee as Salla has it now; null when the payload does not carry it. */
+export function shippingFeeOf(detail: unknown): number | null {
+  const cost = asRecord(orderOf(detail).amounts)?.shipping_cost;
+  const amount = asRecord(cost) ? (cost as AnyRecord).amount : cost;
+  if (amount === null || amount === undefined || amount === '') return null;
+  const parsed = Number(amount);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export const feeDropped = (before: number | null, after: number | null): boolean =>
+  before !== null && after !== null && after < before - 0.005;
 
 /** What the form is prefilled with. */
 export function initialFormValues(raw: unknown): ShippingInfoSubmission {

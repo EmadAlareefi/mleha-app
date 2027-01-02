@@ -29,6 +29,8 @@ const SHIPPING_INFO: Record<string, string> = {
   pending: 'أُرسل للعميلة رابط استكمال البيانات',
   applying: 'بيانات العميلة قيد التحديث في سلة',
   failed: 'فشل تحديث بيانات العميلة في سلة',
+  needs_address: 'العنوان يحتاج إدخالًا في سلة',
+  fee_dropped: 'انخفضت رسوم الشحن',
   awaiting_payment: 'بانتظار دفع فرق الشحن',
   applied: 'استكملت العميلة البيانات',
   released: 'أُطلق بدون استكمال',

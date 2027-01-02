@@ -13,11 +13,14 @@ import { fetchLiveOrder, refreshMirrorFromLive } from '@/app/lib/order-prep/sall
 import { NEW_ORDER_STATUS_ID } from '@/app/lib/order-prep/sync-rules';
 import { createShippingInfoUrl } from './links';
 import {
-  buildOrderUpdatePayload,
+  addressDiffers,
+  buildReceiverUpdatePayload,
   extractShippingInfo,
+  feeDropped,
   findMissingFields,
   fullNameOf,
   parseSubmission,
+  shippingFeeOf,
   type SubmissionError,
 } from './rules';
 import { getShippingInfoSettings } from './settings';
@@ -26,6 +29,8 @@ type AnyRecord = Record<string, any>;
 
 /** A request that still holds its order (the prep queue checks the same flag). */
 const OPEN_STATUSES = ['pending', 'applying', 'failed'];
+/** The form is in, but staff must finish in Salla (enter the address, or look at a lost shipping fee). */
+export const STAFF_STATUSES = ['needs_address', 'fee_dropped'];
 /** An "applying" row older than this is treated as abandoned and may be retried. */
 const APPLY_LOCK_MS = 5 * 60_000;
 
@@ -258,9 +263,56 @@ export async function submitShippingInfo(
   return { ok: true, applied: result.ok };
 }
 
+/** Shipping fee before our first write and at the last check, kept next to the answers in submittedData. */
+type FeeCheck = { before: number | null; after: number | null; currency: string };
+
+export function feeCheckOf(submittedData: unknown): FeeCheck | null {
+  const fee = asRecord(asRecord(submittedData).shippingFee);
+  return 'before' in fee ? (fee as FeeCheck) : null;
+}
+
+async function saveFeeCheck(row: ShippingInfoRequest, fee: FeeCheck): Promise<void> {
+  await prisma.shippingInfoRequest.update({
+    where: { id: row.id },
+    data: { submittedData: { ...asRecord(row.submittedData), shippingFee: fee } as Prisma.InputJsonValue },
+  });
+}
+
+/** Leaves the order where it is and puts it on the staff list. */
+async function parkForStaff(row: ShippingInfoRequest, status: string, detail: AnyRecord): Promise<void> {
+  await refreshMirrorFromLive(row.merchantId, detail);
+  await prisma.shippingInfoRequest.update({ where: { id: row.id }, data: { status, lastError: null } });
+}
+
+/** Back to the status it came from, unless staff already moved it elsewhere; then closes the request. */
+async function restoreAndClose(
+  row: ShippingInfoRequest,
+  detail: AnyRecord,
+  resolvedByName?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const settings = await getShippingInfoSettings({ fresh: true });
+  if (row.holdStatusSet && deriveStatusCustomId(detail) === settings.holdStatusId) {
+    const restored = await updateSallaOrderStatus(row.merchantId, row.orderId, {
+      statusId: row.originalStatusId || NEW_ORDER_STATUS_ID,
+      timeoutMs: 10_000,
+    });
+    if (!restored.success) return { ok: false, error: `status_restore: ${restored.error ?? 'unknown'}` };
+    const reread = await fetchLiveOrder(row.merchantId, row.orderId, { timeoutMs: 10_000 });
+    if (reread.kind === 'ok') detail = reread.detail;
+  }
+  await refreshMirrorFromLive(row.merchantId, detail);
+  await prisma.shippingInfoRequest.update({
+    where: { id: row.id },
+    data: { status: 'applied', holdActive: false, lastError: null, ...(resolvedByName ? { resolvedByName } : {}) },
+  });
+  return { ok: true };
+}
+
 /**
- * Writes the submitted info to Salla and puts the order back to its original
- * status. Retry-safe: a step already done (appliedAt) is not repeated.
+ * Writes the receiver name to Salla and puts the order back to its original
+ * status. An address that differs from the order's is left for staff, because
+ * writing it through the API wipes the shipping fee. Retry-safe: the name is
+ * not written twice (appliedAt).
  */
 export async function applyShippingInfo(requestId: string): Promise<{ ok: boolean; error?: string }> {
   const lockCutoff = new Date(Date.now() - APPLY_LOCK_MS);
@@ -295,27 +347,40 @@ export async function applyShippingInfo(requestId: string): Promise<{ ok: boolea
       return fail(`order_status_${slug}`);
     }
 
-    // 1) The address and receiver name.
     let detail = live.detail;
+    let withShipTo: AnyRecord;
+    try {
+      withShipTo = await withShipmentShipTo(row.merchantId, row.orderId, detail);
+    } catch (error) {
+      return fail(`salla_shipments_read: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // Decided on the order as the customer saw it, before anything is written.
+    const needsAddress = addressDiffers(withShipTo, parsed.value);
+
+    // The fee before our first write; a retry keeps the original one.
+    const fee: FeeCheck = feeCheckOf(row.submittedData) ?? {
+      before: shippingFeeOf(detail),
+      after: null,
+      currency: String(asRecord(asRecord(detail.amounts).shipping_cost).currency || 'SAR'),
+    };
+    await saveFeeCheck(row, fee);
+
+    // 1) The receiver name.
     if (!row.appliedAt) {
-      try {
-        detail = await withShipmentShipTo(row.merchantId, row.orderId, detail);
-      } catch (error) {
-        return fail(`salla_shipments_read: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      const body = buildOrderUpdatePayload(detail, parsed.value);
       try {
         await sallaMakeRequest(row.merchantId, `/orders/${encodeURIComponent(row.orderId)}`, {
           method: 'PUT',
-          body: JSON.stringify(body),
+          body: JSON.stringify(buildReceiverUpdatePayload(withShipTo, parsed.value)),
           throwOnError: true,
         });
       } catch (error) {
         return fail(`salla_update: ${error instanceof Error ? error.message : String(error)}`);
       }
       await prisma.shippingInfoRequest.update({ where: { id: row.id }, data: { appliedAt: new Date() } });
+      // Without this read the fee cannot be checked, so the order must not go on.
       const reread = await fetchLiveOrder(row.merchantId, row.orderId, { timeoutMs: 10_000 });
-      if (reread.kind === 'ok') detail = reread.detail;
+      if (reread.kind !== 'ok') return fail(`salla_reread_${reread.kind}`);
+      detail = reread.detail;
       const after = extractShippingInfo(await withShipmentShipTo(row.merchantId, row.orderId, detail).catch(() => detail));
       if (after.name !== fullNameOf(parsed.value)) {
         // Salla answered OK but did not keep the name: worth a staff look.
@@ -323,31 +388,28 @@ export async function applyShippingInfo(requestId: string): Promise<{ ok: boolea
       }
     }
 
-    // 1b) Salla re-quotes shipping on an address change. If the order now costs
-    // more than was paid, park it in "بإنتظار الدفع" and send the payment link;
-    // the worker puts it back once Salla shows the balance paid.
+    // 2) Staff finish the cases that would cost the shipping fee.
+    fee.after = shippingFeeOf(detail);
+    await saveFeeCheck(row, fee);
+    if (feeDropped(fee.before, fee.after)) {
+      log.warn('Shipping info: shipping fee went down after the update', { orderId: row.orderId, before: fee.before, after: fee.after });
+      await parkForStaff(row, 'fee_dropped', detail);
+      return { ok: true };
+    }
+    if (needsAddress) {
+      log.info('Shipping info: address waits for staff', { orderId: row.orderId });
+      await parkForStaff(row, 'needs_address', detail);
+      return { ok: true };
+    }
+
+    // 3) If the order now costs more than was paid, park it in "بإنتظار الدفع"
+    // and send the payment link; the worker puts it back once Salla shows it paid.
     const balance = balanceOf(detail);
     if (balance.due > 0) return requestShippingFeePayment(row, balance.due, String(asRecord(asRecord(detail.amounts).total).currency || 'SAR'));
-    if (balance.owed > 0) {
-      log.warn('Shipping info: shipping fee went down after the address update', { orderId: row.orderId, owed: balance.owed });
-    }
 
-    // 2) Back to the status it came from, unless staff already moved it elsewhere.
-    const currentStatus = deriveStatusCustomId(detail);
-    const settings = await getShippingInfoSettings({ fresh: true });
-    const target = row.originalStatusId || NEW_ORDER_STATUS_ID;
-    if (row.holdStatusSet && currentStatus === settings.holdStatusId) {
-      const restored = await updateSallaOrderStatus(row.merchantId, row.orderId, { statusId: target, timeoutMs: 10_000 });
-      if (!restored.success) return fail(`status_restore: ${restored.error ?? 'unknown'}`);
-      const reread = await fetchLiveOrder(row.merchantId, row.orderId, { timeoutMs: 10_000 });
-      if (reread.kind === 'ok') detail = reread.detail;
-    }
-    await refreshMirrorFromLive(row.merchantId, detail);
-
-    await prisma.shippingInfoRequest.update({
-      where: { id: row.id },
-      data: { status: 'applied', holdActive: false, lastError: null },
-    });
+    // 4) Back to the preparation queue.
+    const closed = await restoreAndClose(row, detail);
+    if (!closed.ok) return fail(closed.error ?? 'status_restore');
     log.info('Shipping info: applied and released', { orderId: row.orderId });
     return { ok: true };
   } catch (error) {
@@ -356,7 +418,42 @@ export async function applyShippingInfo(requestId: string): Promise<{ ok: boolea
 }
 
 /**
- * The address update raised the order total: move it to "بإنتظار الدفع" (that
+ * Staff: the address was entered (or the fee corrected) in Salla. Checks the
+ * live order before letting it go on, so a lost fee is caught here too.
+ */
+export async function confirmStaffUpdate(requestId: string, actorName: string): Promise<{ ok: boolean; error?: string }> {
+  const row = await prisma.shippingInfoRequest.findUnique({ where: { id: requestId } });
+  if (!row || !STAFF_STATUSES.includes(row.status)) return { ok: false, error: 'الطلب ليس بانتظار تحديث الفريق' };
+
+  const live = await fetchLiveOrder(row.merchantId, row.orderId, { timeoutMs: 10_000 });
+  if (live.kind !== 'ok') return { ok: false, error: 'تعذر قراءة الطلب من سلة، حاولي مرة أخرى' };
+  let order: AnyRecord;
+  try {
+    order = await withShipmentShipTo(row.merchantId, row.orderId, live.detail);
+  } catch {
+    return { ok: false, error: 'تعذر قراءة عنوان الطلب من سلة، حاولي مرة أخرى' };
+  }
+
+  const fee = feeCheckOf(row.submittedData);
+  const after = shippingFeeOf(live.detail);
+  if (fee) await saveFeeCheck(row, { ...fee, after });
+  if (fee && feeDropped(fee.before, after)) {
+    // The address may still be missing too; the next confirm checks it.
+    await prisma.shippingInfoRequest.update({ where: { id: row.id }, data: { status: 'fee_dropped' } });
+    return { ok: false, error: `رسوم الشحن في سلة ${after} ${fee.currency} وكانت ${fee.before} ${fee.currency}` };
+  }
+  if (findMissingFields(extractShippingInfo(order)).some((field) => field !== 'name')) {
+    await prisma.shippingInfoRequest.update({ where: { id: row.id }, data: { status: 'needs_address' } });
+    return { ok: false, error: 'الحي أو الشارع ما زال ناقصًا في سلة' };
+  }
+
+  const balance = balanceOf(live.detail);
+  if (balance.due > 0) return requestShippingFeePayment(row, balance.due, String(asRecord(asRecord(live.detail.amounts).total).currency || 'SAR'));
+  return restoreAndClose(row, live.detail, actorName);
+}
+
+/**
+ * The update raised the order total: move it to "بإنتظار الدفع" (that
  * is when Salla issues a checkout link for the remaining amount, as verified
  * for order self-service) and send the customer the link. The hold stays on.
  */
@@ -416,7 +513,13 @@ async function requestShippingFeePayment(
 export async function releaseShippingInfoHold(requestId: string, actorName: string): Promise<{ ok: boolean; error?: string }> {
   const row = await prisma.shippingInfoRequest.findUnique({ where: { id: requestId } });
   if (!row) return { ok: false, error: 'not_found' };
-  if (!row.holdActive) return { ok: true };
+  if (!row.holdActive) {
+    // Sent by staff without a hold: nothing to restore in Salla, just close it.
+    if (STAFF_STATUSES.includes(row.status)) {
+      await prisma.shippingInfoRequest.update({ where: { id: row.id }, data: { status: 'released', resolvedByName: actorName } });
+    }
+    return { ok: true };
+  }
 
   const settings = await getShippingInfoSettings({ fresh: true });
   const live = await fetchLiveOrder(row.merchantId, row.orderId, { timeoutMs: 10_000 });
@@ -500,7 +603,11 @@ export async function runShippingInfoWorker(): Promise<Record<string, number>> {
   // Orders that moved out of the hold status without the form.
   if (settings.holdStatusId) {
     const open = await prisma.shippingInfoRequest.findMany({
-      where: { status: 'pending', holdActive: true, holdStatusSet: true, submittedAt: null },
+      where: {
+        holdActive: true,
+        holdStatusSet: true,
+        OR: [{ status: 'pending', submittedAt: null }, { status: { in: STAFF_STATUSES } }],
+      },
       select: { id: true, merchantId: true, orderId: true },
       take: 200,
     });

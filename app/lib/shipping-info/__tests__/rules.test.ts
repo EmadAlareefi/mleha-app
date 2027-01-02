@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  buildOrderUpdatePayload,
+  addressDiffers,
+  buildReceiverUpdatePayload,
   defaultLanguageFor,
   extractShippingInfo,
+  feeDropped,
   findMissingFields,
   hasFullName,
   initialFormValues,
   parseSubmission,
   phoneCountryIso,
+  shippingFeeOf,
   splitName,
 } from '../rules';
 
@@ -119,37 +122,50 @@ test('submission validation', () => {
   if (ok.ok) assert.equal(ok.value.firstName, 'Ranya');
 });
 
-test('update payload keeps Salla ids and overlays the customer answers', () => {
-  const parsed = parseSubmission({
-    firstName: 'فاطمة',
-    middleName: 'محمد',
-    lastName: 'صالح',
-    district: 'Al Shamkha',
-    street: "Bad' ydeed street",
-    buildingNumber: '198',
-    addressLine2: 'Zone 12',
-  });
+const submit = (input: Record<string, string>) => {
+  const parsed = parseSubmission(input);
   assert.ok(parsed.ok);
-  if (!parsed.ok) return;
-  const body = buildOrderUpdatePayload(uaeOrder, parsed.value);
-  assert.equal(body.receiver.name, 'فاطمة محمد صالح');
-  assert.equal(body.receiver.phone, '+971501234567');
-  assert.equal(body.receiver.notify, false);
-  assert.equal(body.ship_to.country, 566146469);
-  assert.equal(body.ship_to.city, 2097610897);
-  assert.equal('district' in body.ship_to, false); // no Salla id for it
-  assert.equal(body.ship_to.block, 'Al Shamkha');
-  assert.equal(body.ship_to.street_number, "Bad' ydeed street");
-  assert.equal(body.ship_to.building_number, '198');
-  assert.equal(body.ship_to.address_line, "Bad' ydeed street, Zone 12, Al Shamkha, ABU DHABI, AE");
-  assert.deepEqual(body.ship_to.geo_coordinates, { lat: 24.355238978059, lng: 54.558252559955 });
+  if (!parsed.ok) throw new Error('invalid');
+  return parsed.value;
+};
+
+test('update payload is the receiver only, so Salla never re-quotes the shipping fee', () => {
+  const value = submit({ firstName: 'فاطمة', middleName: 'محمد', lastName: 'صالح', district: 'Al Shamkha', street: 'New street' });
+  assert.deepEqual(buildReceiverUpdatePayload(uaeOrder, value), {
+    receiver: {
+      name: 'فاطمة محمد صالح',
+      phone: '+971501234567',
+      email: 'a@example.com',
+      country_code: 'AE',
+      notify: false,
+    },
+  });
 });
 
-test('postal code from the order is kept when the customer leaves it empty', () => {
-  const parsed = parseSubmission({ firstName: 'Ranya', middleName: 'Ahmad', lastName: 'Doumah', district: 'Chesterfield', street: 'Laurel top' });
-  assert.ok(parsed.ok);
-  if (!parsed.ok) return;
-  assert.equal(buildOrderUpdatePayload(usOrder, parsed.value).ship_to.postal_code, '23114');
+test('address differs only when the customer gave something the order lacks', () => {
+  const name = { firstName: 'Ranya', middleName: 'Ahmad', lastName: 'Doumah' };
+  // Sent back exactly as prefilled.
+  assert.equal(addressDiffers(uaeOrder, submit({ ...initialFormValues(uaeOrder), ...name })), false);
+  // Optional fields left empty, different case and spacing.
+  assert.equal(addressDiffers(uaeOrder, submit({ ...name, district: 'AlRiyadh  City', street: "bad' ydeed street" })), false);
+  assert.equal(addressDiffers(uaeOrder, submit({ ...initialFormValues(uaeOrder), ...name, buildingNumber: '200' })), true);
+  // The district was missing.
+  assert.equal(addressDiffers(usOrder, submit({ ...initialFormValues(usOrder), ...name, district: 'Chesterfield' })), true);
+  // Longer than the form field: the cut-off copy is not a change.
+  const long = { shipments: [{ ship_to: { block: 'x'.repeat(115), street_number: 'Main st' } }] };
+  assert.equal(addressDiffers(long, submit({ ...initialFormValues(long), ...name })), false);
+});
+
+test('shipping fee is read and a drop detected', () => {
+  const fee = (amount: unknown) => shippingFeeOf({ amounts: { shipping_cost: { amount, currency: 'SAR' } } });
+  assert.equal(fee(89.98), 89.98);
+  assert.equal(fee(0), 0);
+  assert.equal(shippingFeeOf({}), null);
+  assert.equal(feeDropped(89.98, 0), true);
+  assert.equal(feeDropped(89.98, 89.98), false);
+  assert.equal(feeDropped(50, 63), false);
+  assert.equal(feeDropped(0, 0), false);
+  assert.equal(feeDropped(null, 0), false);
 });
 
 // GET /orders/{id} as Salla returns it since 2026-12: no `shipping`; the service
@@ -182,18 +198,13 @@ const shipmentsOnlyOrder = {
 };
 
 test('update payload works from the shipment alone (no shipping block on the order)', () => {
-  const parsed = parseSubmission({ firstName: 'نورة', middleName: 'محمد', lastName: 'سالم', district: 'Al Nakheel', street: 'Street 5' });
-  assert.ok(parsed.ok);
-  if (!parsed.ok) return;
-  const body = buildOrderUpdatePayload(shipmentsOnlyOrder, parsed.value);
+  const value = submit({ firstName: 'نورة', middleName: 'محمد', lastName: 'سالم', district: 'Al Nakheel', street: '1' });
+  const body = buildReceiverUpdatePayload(shipmentsOnlyOrder, value);
+  assert.deepEqual(Object.keys(body), ['receiver']);
   assert.equal(body.receiver.name, 'نورة محمد سالم');
   assert.equal(body.receiver.phone, '+966501234567');
-  assert.equal(body.courier_id, 814202285);
   assert.equal(body.receiver.country_code, 'SA'); // the phone's country, not the destination
-  assert.equal(body.ship_to.country, 566146469);
-  assert.equal(body.ship_to.city, 1714117819);
-  assert.deepEqual(body.ship_to.geo_coordinates, { lat: 25.1972, lng: 55.2744 });
-  assert.equal(body.ship_to.postal_code, '00000');
+  assert.equal(addressDiffers(shipmentsOnlyOrder, value), false);
 });
 
 test('receiver country comes from the phone prefix', () => {
