@@ -16,6 +16,7 @@ const DAY_MS = 1000 * 60 * 60 * 24;
 
 test('National Day offers are identified as exchange-only products', () => {
   assert.equal(isNationalDayOffersCategory(' عروض  اليوم الوطني '), true);
+  assert.equal(isNationalDayOffersCategory(' عروض  مليحة '), true);
   assert.equal(isNationalDayOffersCategory('عروض أخرى'), false);
 
   const productIds = getNationalDayOffersProductIds({

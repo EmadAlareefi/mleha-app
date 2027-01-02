@@ -6,8 +6,11 @@ export const OUTLET_CATEGORY_ALIASES = new Set([
   'اوتليت مليحة',
 ]);
 
+// Exchange only. One Salla category (id 273740384) that was renamed from
+// «عروض اليوم الوطني» to «عروض مليحة»; matching is by name, so keep both.
 export const NATIONAL_DAY_OFFERS_CATEGORY_ALIASES = new Set([
   'عروض اليوم الوطني',
+  'عروض مليحة',
 ]);
 
 export const DISCOUNTED_CATEGORY_ALIASES = new Set([
