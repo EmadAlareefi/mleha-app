@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, Plus, Search, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { categoryOf, type ComplaintRecord } from '@/app/lib/complaints/rules';
+import { categoryOf, type ComplaintRecord, type EditRecord } from '@/app/lib/complaints/rules';
 import {
   CARRIERS,
   CLAIM_STATUSES,
@@ -22,6 +22,7 @@ import {
 import { displayPhone, fmtGregorian, fmtHijri, toCsv } from '../shared';
 import { AlertsStrip, Trend, type AlertItem } from './overview';
 import { Shell, creatorLabel } from './drawers';
+import { EditLog } from './edit-history';
 import { Attachments, Badge, btnGhost, btnPrimary, card, Chip, Dot, EmptyBox, inputCls, muted, Num, proCard, SeverityBadge, StatusBadge } from './ui';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -493,6 +494,7 @@ function ShipmentSheet({ issue, now, related, onClose, onSaved, onError, onOpenC
   onOpenComplaint: (c: ComplaintRecord) => void;
 }) {
   const [moves, setMoves] = useState<Movement[] | null>(null);
+  const [edits, setEdits] = useState<EditRecord[]>([]);
   const [form, setForm] = useState({ claimStatus: 'new', claimTicket: '', claimAmount: '', claimCompensation: '', claimReply: '', claimNote: '' });
   const [saving, setSaving] = useState(false);
   const id = issue?.id;
@@ -501,9 +503,14 @@ function ShipmentSheet({ issue, now, related, onClose, onSaved, onError, onOpenC
     if (!id) return;
     let alive = true;
     setMoves(null);
+    setEdits([]);
     fetch(`/api/complaints/shipments/${id}`, { cache: 'no-store' })
       .then((r) => r.json())
-      .then((d) => alive && setMoves(Array.isArray(d.movements) ? d.movements : []))
+      .then((d) => {
+        if (!alive) return;
+        setMoves(Array.isArray(d.movements) ? d.movements : []);
+        setEdits(Array.isArray(d.edits) ? d.edits : []);
+      })
       .catch(() => alive && setMoves([]));
     return () => {
       alive = false;
@@ -654,6 +661,7 @@ function ShipmentSheet({ issue, now, related, onClose, onSaved, onError, onOpenC
               <Attachments items={r.attachments} />
             </div>
           ))}
+          <EditLog edits={edits} />
         </>
       )}
 

@@ -12,6 +12,7 @@ import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Textarea } from '@/components/ui/textarea';
+import { today } from '@/app/lib/expenses/domain';
 import {
   Table,
   TableBody,
@@ -34,6 +35,7 @@ type Expense = {
   createdAt: string;
   notes?: string;
   senderName?: string | null;
+  attachments?: { id: string; name: string; type: string; url: string }[] | null;
 };
 
 type ExpenseSummary = {
@@ -72,6 +74,9 @@ const STATUS_OPTIONS = [
   { value: 'rejected', label: 'مرفوض' },
 ];
 
+const TZ = 'Asia/Riyadh';
+const PAGE_SIZE = 500;
+
 export default function ExpensesPage() {
   const { data: session } = useSession();
   const [tab, setTab] = useState<'expenses' | 'subscriptions' | 'ads'>('expenses');
@@ -93,7 +98,7 @@ export default function ExpensesPage() {
     description: '',
     amount: '',
     category: 'other',
-    expenseDate: new Date().toISOString().split('T')[0],
+    expenseDate: today(),
     notes: '',
     senderName: '',
   });
@@ -124,9 +129,7 @@ export default function ExpensesPage() {
       description: expense.description || '',
       amount: expense.amount?.toString() || '',
       category: expense.category,
-      expenseDate: expense.expenseDate
-        ? new Date(expense.expenseDate).toISOString().split('T')[0]
-        : new Date().toISOString().split('T')[0],
+      expenseDate: today(expense.expenseDate ? new Date(expense.expenseDate) : undefined),
       notes: expense.notes || '',
       senderName: expense.senderName || '',
     });
@@ -138,14 +141,24 @@ export default function ExpensesPage() {
       const params = new URLSearchParams();
       if (selectedCategory) params.append('category', selectedCategory);
       if (selectedStatus) params.append('status', selectedStatus);
-      if (startDate) params.append('startDate', startDate);
-      if (endDate) params.append('endDate', endDate);
+      if (startDate) params.append('from', startDate);
+      if (endDate) params.append('to', endDate);
 
-      const response = await fetch(`/api/expenses?${params.toString()}`);
-      if (!response.ok) throw new Error('Failed to fetch expenses');
+      params.set('limit', String(PAGE_SIZE));
 
-      const data = await response.json();
-      setExpenses(data.expenses || []);
+      // The API returns pages; keep going until every expense is loaded.
+      const all = new Map<string, Expense>();
+      let data;
+      let offset = 0;
+      do {
+        params.set('offset', String(offset));
+        const response = await fetch(`/api/expenses?${params.toString()}`);
+        if (!response.ok) throw new Error('Failed to fetch expenses');
+        data = await response.json();
+        for (const expense of data.expenses as Expense[]) all.set(expense.id, expense);
+        offset += PAGE_SIZE;
+      } while (data.pagination.hasMore);
+      setExpenses([...all.values()]);
       setSummary(data.summary || []);
       setTotal(data.total || 0);
     } catch (error) {
@@ -280,7 +293,7 @@ export default function ExpensesPage() {
     const XLSX = await import('xlsx');
     const rows = expenses.map((expense) => ({
       المعرف: expense.id,
-      التاريخ: new Date(expense.expenseDate).toLocaleDateString('ar-SA'),
+      التاريخ: new Date(expense.expenseDate).toLocaleDateString('ar-SA', { timeZone: TZ }),
       العنوان: expense.title,
       الوصف: expense.description || '',
       الفئة: getCategoryLabel(expense.category),
@@ -289,7 +302,7 @@ export default function ExpensesPage() {
       الحالة: getStatusLabel(expense.status),
       المرسل: expense.senderName || '',
       'تم الإنشاء بواسطة': expense.createdBy,
-      'تاريخ الإنشاء': new Date(expense.createdAt).toLocaleString('ar-SA'),
+      'تاريخ الإنشاء': new Date(expense.createdAt).toLocaleString('ar-SA', { timeZone: TZ }),
       الملاحظات: expense.notes || '',
     }));
 
@@ -554,13 +567,34 @@ export default function ExpensesPage() {
                   {expenses.map((expense) => (
                     <TableRow key={expense.id}>
                       <TableCell>
-                        {new Date(expense.expenseDate).toLocaleDateString('ar-SA')}
+                        {new Date(expense.expenseDate).toLocaleDateString('ar-SA', { timeZone: TZ })}
                       </TableCell>
                       <TableCell>
                         <div className="font-medium">{expense.title}</div>
                         {expense.description && (
                           <div className="text-muted-foreground text-xs">
                             {expense.description}
+                          </div>
+                        )}
+                        {!!expense.attachments?.length && (
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            {expense.attachments.map((file) => (
+                              <a
+                                key={file.id}
+                                href={file.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={file.name}
+                                className="inline-flex items-center rounded-md border text-xs underline"
+                              >
+                                {file.type.startsWith('image/') ? (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img src={file.url} alt={`فاتورة ${expense.title}`} loading="lazy" className="size-12 rounded-md object-cover" />
+                                ) : (
+                                  <span className="px-2 py-1">فاتورة PDF</span>
+                                )}
+                              </a>
+                            ))}
                           </div>
                         )}
                       </TableCell>

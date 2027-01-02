@@ -2749,6 +2749,9 @@ model Complaint {
   resolution      String?
   // When solved: what the customer was given (استبدال، استرجاع، ...)
   resolutionGiven String?
+  // Archived instead of deleted; hidden from lists and counts, and reversible.
+  archivedAt      DateTime?
+  archivedBy      String?
   complaintDate   DateTime  @default(now())
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
@@ -2758,6 +2761,40 @@ model Complaint {
   @@index([sku, complaintDate])
   @@index([sallaProductId, complaintDate])
   @@index([customerPhone])
+}
+
+// Who changed what on a complaint or a shipment report.
+model ComplaintEdit {
+  id         String   @id @default(cuid())
+  // complaint | shipment
+  entityType String
+  entityId   String
+  // [{ field, old, new }]
+  changes    Json
+  editedBy   String
+  viaApi     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, entityId, createdAt])
+}
+
+// Files uploaded to a complaint or an expense, served only through the
+// authenticated routes. The owner's `attachments` JSON points here.
+model UploadedFile {
+  id          String   @id @default(cuid())
+  // complaint | expense
+  ownerType   String
+  ownerId     String
+  name        String
+  contentType String
+  size        Int
+  sha256      String
+  data        Bytes
+  createdBy   String
+  createdAt   DateTime @default(now())
+
+  // Sending the same file twice keeps one copy.
+  @@unique([ownerType, ownerId, sha256])
 }
 
 // One row per WhatsApp alert attempt when a product reaches the complaint
@@ -2847,6 +2884,8 @@ model ShipmentIssueReport {
 model ShipmentWatchDone {
   trackingNumber String   @id
   doneAt         DateTime @default(now())
+  // FINISH_RULE_VERSION that judged it; rows from older rules are checked again.
+  ruleVersion    Int      @default(1)
 }
 
 model JourneyInvoicePdf {

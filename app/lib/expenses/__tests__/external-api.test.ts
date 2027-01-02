@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expenseApiKeyAuth } from '../auth';
-import { parseDateRange, parseExternalExpense, parseExternalStatusUpdate } from '../external-api';
+import { today } from '../domain';
+import { parseDateRange, parseExpenseDate, parseExternalExpense, parseExternalPatch } from '../external-api';
 
 const req = (authorization?: string) => new Request('https://example.test/api/expenses', authorization ? { headers: { authorization } } : {});
 
@@ -44,19 +45,33 @@ test('external expense body: validated, status fields ignored, externalId trimme
   assert.throws(() => parseExternalExpense({ title: 'x', amount: 5, category: 'other', senderName: 'a'.repeat(201) }), /senderName/);
 });
 
-test('external status update: only approved/rejected, nothing but status', () => {
-  assert.deepEqual(parseExternalStatusUpdate({ status: 'approved' }), { status: 'approved' });
-  assert.deepEqual(parseExternalStatusUpdate({ status: ' Rejected ' }), { status: 'rejected' });
-  assert.throws(() => parseExternalStatusUpdate({ status: 'pending' }), /status/);
-  assert.throws(() => parseExternalStatusUpdate({}), /status/);
-  assert.throws(() => parseExternalStatusUpdate({ status: 'approved', amount: 1 }), /amount/);
-  assert.throws(() => parseExternalStatusUpdate([]), /JSON/);
+test('external status update: only approved/rejected, never together with edits', () => {
+  assert.deepEqual(parseExternalPatch({ status: 'approved' }), { status: 'approved' });
+  assert.deepEqual(parseExternalPatch({ status: ' Rejected ' }), { status: 'rejected' });
+  assert.throws(() => parseExternalPatch({ status: 'pending' }), /status/);
+  assert.throws(() => parseExternalPatch({}), /status/);
+  assert.throws(() => parseExternalPatch({ status: 'approved', amount: 1 }), /status/);
+  assert.throws(() => parseExternalPatch([]), /JSON/);
 });
 
 test('external PATCH: senderName alone, with status, or cleared', () => {
-  assert.deepEqual(parseExternalStatusUpdate({ senderName: ' عبدالرزاق ' }), { senderName: 'عبدالرزاق' });
-  assert.deepEqual(parseExternalStatusUpdate({ senderName: null }), { senderName: null });
-  assert.deepEqual(parseExternalStatusUpdate({ status: 'approved', senderName: 'أنيس' }), { status: 'approved', senderName: 'أنيس' });
-  assert.throws(() => parseExternalStatusUpdate({ senderName: 'x', status: 'pending' }), /status/);
-  assert.throws(() => parseExternalStatusUpdate({ senderName: 'x', notes: 'y' }), /notes/);
+  assert.deepEqual(parseExternalPatch({ senderName: ' عبدالرزاق ' }), { senderName: 'عبدالرزاق' });
+  assert.deepEqual(parseExternalPatch({ senderName: null }), { senderName: null });
+  assert.deepEqual(parseExternalPatch({ status: 'approved', senderName: 'أنيس' }), { status: 'approved', senderName: 'أنيس' });
+  assert.throws(() => parseExternalPatch({ senderName: 'x', status: 'pending' }), /status/);
+  assert.throws(() => parseExternalPatch({ senderName: 'x', notes: 'y' }), /notes/);
+});
+
+test('external PATCH: edits the expense without touching its status', () => {
+  const patch = parseExternalPatch({ amount: '10.005', title: ' بنزين ', category: 'operations', expenseDate: '2027-01-01', description: '' });
+  assert.deepEqual(patch, { amount: 10.01, title: 'بنزين', category: 'operations', expenseDate: new Date('2026-12-31T21:00:00.000Z'), description: null });
+  assert.ok(!('status' in patch));
+  for (const [body, field] of [[{ amount: 0 }, /amount/], [{ title: ' ' }, /title/], [{ category: 'x' }, /category/], [{ expenseDate: null }, /expenseDate/], [{ description: 1 }, /description/], [{ createdBy: 'x' }, /createdBy/]] as const) {
+    assert.throws(() => parseExternalPatch(body), field);
+  }
+});
+
+test('edit form: the stored instant shows as the Riyadh day', () => {
+  assert.equal(today(new Date('2026-12-31T21:00:00Z')), '2027-01-01');
+  assert.equal(parseExpenseDate('2027-01-01').toISOString(), '2026-12-31T21:00:00.000Z');
 });

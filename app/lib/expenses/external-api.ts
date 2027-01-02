@@ -15,6 +15,12 @@ export function parseDateRange(from: string | null, to: string | null) {
   return range.gte || range.lte ? range : undefined;
 }
 
+/** expenseDate from a form or the API: a bare date is that day in Riyadh. */
+export function parseExpenseDate(value: unknown): Date {
+  if (typeof value !== 'string') throw new ExpenseError('expenseDate غير صالح', 400);
+  return parseBound(value, 'start');
+}
+
 function parseBound(value: string, edge: 'start' | 'end') {
   const trimmed = value.trim();
   const date = DATE_ONLY.test(trimmed)
@@ -26,26 +32,42 @@ function parseBound(value: string, edge: 'start' | 'end') {
 
 const MAX_AMOUNT = 99_999_999.99; // Decimal(10, 2)
 
+function parseTitle(value: unknown): string {
+  const title = typeof value === 'string' ? value.trim() : '';
+  if (!title) throw new ExpenseError('العنوان مطلوب (title)', 400);
+  if (title.length > 300) throw new ExpenseError('العنوان أطول من المسموح (title)', 400);
+  return title;
+}
+
+function parseCategory(value: unknown): string {
+  const category = typeof value === 'string' ? value.trim() : '';
+  if (!(categories as readonly string[]).includes(category)) throw new ExpenseError(`الفئة غير معروفة (category)؛ المسموح: ${categories.join(', ')}`, 400);
+  return category;
+}
+
+function parseAmount(value: unknown): number {
+  const raw = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
+  const amount = Math.round(raw * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_AMOUNT) throw new ExpenseError('المبلغ يجب أن يكون أكبر من صفر وضمن الحد المسموح (amount)', 400);
+  return amount;
+}
+
 /** Validates a POST body from the API-key integration. Status/approval fields are never read. */
 export function parseExternalExpense(body: unknown) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ExpenseError('الطلب يجب أن يكون JSON object', 400);
   const b = body as Record<string, unknown>;
 
-  const title = typeof b.title === 'string' ? b.title.trim() : '';
-  const category = typeof b.category === 'string' ? b.category.trim() : '';
-  const amount = typeof b.amount === 'number' ? b.amount : typeof b.amount === 'string' ? Number(b.amount) : NaN;
-  if (!title || !category || !Number.isFinite(amount)) throw new ExpenseError('العنوان والمبلغ والفئة مطلوبة', 400);
-  if (title.length > 300) throw new ExpenseError('العنوان أطول من المسموح', 400);
-  if (!(categories as readonly string[]).includes(category)) throw new ExpenseError(`الفئة غير معروفة؛ المسموح: ${categories.join(', ')}`, 400);
-  if (amount <= 0 || amount > MAX_AMOUNT) throw new ExpenseError('المبلغ يجب أن يكون أكبر من صفر وضمن الحد المسموح', 400);
+  if (!b.title || !b.category || b.amount == null || b.amount === '') throw new ExpenseError('العنوان والمبلغ والفئة مطلوبة', 400);
+  const title = parseTitle(b.title);
+  const category = parseCategory(b.category);
+  const amount = parseAmount(b.amount);
 
   const currency = b.currency == null ? 'SAR' : typeof b.currency === 'string' && /^[A-Za-z]{3}$/.test(b.currency.trim()) ? b.currency.trim().toUpperCase() : null;
   if (!currency) throw new ExpenseError('رمز العملة غير صالح', 400);
 
   let expenseDate = new Date();
   if (b.expenseDate != null) {
-    if (typeof b.expenseDate !== 'string') throw new ExpenseError('expenseDate غير صالح', 400);
-    expenseDate = parseBound(b.expenseDate, 'start');
+    expenseDate = parseExpenseDate(b.expenseDate);
   }
 
   let externalId: string | undefined;
@@ -65,7 +87,7 @@ export function parseExternalExpense(body: unknown) {
     merchantId: optionalText('merchantId') || 'default',
     title,
     description: optionalText('description'),
-    amount: Math.round(amount * 100) / 100,
+    amount,
     currency,
     category,
     expenseDate,
@@ -90,23 +112,45 @@ export function parseSenderName(value: unknown): string | null | undefined {
 /** Statuses the API-key integration may set on PATCH /api/expenses/[id]. */
 export const EXTERNAL_STATUSES = ['approved', 'rejected'] as const;
 
-const EXTERNAL_PATCH_FIELDS = ['status', 'senderName'];
+const EDIT_FIELDS = ['amount', 'title', 'category', 'expenseDate', 'description'] as const;
+const EXTERNAL_PATCH_FIELDS: readonly string[] = ['status', 'senderName', ...EDIT_FIELDS];
+
+export type ExternalExpensePatch = {
+  status?: (typeof EXTERNAL_STATUSES)[number];
+  senderName?: string | null;
+  amount?: number;
+  title?: string;
+  category?: string;
+  expenseDate?: Date;
+  description?: string | null;
+};
 
 /**
- * Validates a PATCH body from the API-key integration: `status` ("approved" | "rejected")
- * and/or `senderName`, nothing else. Title, amount and other edits stay staff-only.
+ * Validates a PATCH body from the API-key integration: `status` ("approved" | "rejected"),
+ * or edits to the expense itself, which never touch its status; the two cannot be
+ * sent together. `senderName` may go with either. Fields left out stay as they are.
  */
-export function parseExternalStatusUpdate(body: unknown) {
+export function parseExternalPatch(body: unknown): ExternalExpensePatch {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ExpenseError('الطلب يجب أن يكون JSON object', 400);
   const b = body as Record<string, unknown>;
   const extra = Object.keys(b).filter((key) => !EXTERNAL_PATCH_FIELDS.includes(key));
-  if (extra.length) throw new ExpenseError(`مفتاح API يسمح بتغيير status وsenderName فقط؛ حقول غير مسموحة: ${extra.slice(0, 5).join(', ')}`, 400);
-  const result: { status?: (typeof EXTERNAL_STATUSES)[number]; senderName?: string | null } = {};
-  if ('status' in b || !('senderName' in b)) {
+  if (extra.length) throw new ExpenseError(`حقول غير مسموحة لمفتاح API: ${extra.slice(0, 5).join(', ')}؛ المسموح: ${EXTERNAL_PATCH_FIELDS.join(', ')}`, 400);
+  if (!Object.keys(b).length) throw new ExpenseError(`أرسل حقلاً واحداً على الأقل: ${EXTERNAL_PATCH_FIELDS.join(', ')}`, 400);
+  const result: ExternalExpensePatch = {};
+  if ('status' in b) {
+    if (EDIT_FIELDS.some((key) => key in b)) throw new ExpenseError('لا يمكن تغيير status مع بيانات المصروف في طلب واحد', 400);
     const status = typeof b.status === 'string' ? b.status.trim().toLowerCase() : '';
     if (!(EXTERNAL_STATUSES as readonly string[]).includes(status)) throw new ExpenseError(`status يجب أن يكون: ${EXTERNAL_STATUSES.join(' أو ')}`, 400);
     result.status = status as (typeof EXTERNAL_STATUSES)[number];
   }
   if ('senderName' in b) result.senderName = parseSenderName(b.senderName);
+  if ('amount' in b) result.amount = parseAmount(b.amount);
+  if ('title' in b) result.title = parseTitle(b.title);
+  if ('category' in b) result.category = parseCategory(b.category);
+  if ('expenseDate' in b) result.expenseDate = parseExpenseDate(b.expenseDate);
+  if ('description' in b) {
+    if (b.description !== null && typeof b.description !== 'string') throw new ExpenseError('description يجب أن يكون نصاً', 400);
+    result.description = b.description?.trim() || null;
+  }
   return result;
 }

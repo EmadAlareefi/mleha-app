@@ -9,6 +9,7 @@ import {
   expectedDaysFor,
   isLateReply,
   parseExpectedDays,
+  parseShipmentPatch,
   parseShipmentReport,
   readExpectedDays,
   shipmentFinished,
@@ -59,6 +60,21 @@ test('Salla says delivered: missing carrier scans are not stalled or late', () =
   assert.equal(shipmentFinished('smsa', [mv('PU', 2)], 'delivered'), true);
   assert.equal(shipmentFinished('ajex', [mv('201', 2), mv('604', 1)], 'shipped'), true);
   assert.equal(shipmentFinished('smsa', [mv('PU', 2)], 'shipped'), false);
+});
+
+test('«تم التنفيذ» (completed) is set at packing: the shipment is still watched', () => {
+  assert.equal(shipmentFinished('smsa', [], 'completed'), false);
+  assert.equal(shipmentFinished('smsa', [mv('PU', 2)], 'completed'), false);
+  assert.equal(shipmentFinished('ajex', [mv('201', 3), mv('604', 1)], 'completed'), true);
+  assert.equal(shipmentFinished('ajex', [], 'canceled'), true);
+});
+
+test('API edit of a shipment report: description and type only', () => {
+  assert.deepEqual(parseShipmentPatch({ description: ' x ', type: 'تلف الشحنة' }), { description: 'x', type: 'damage', reportId: null });
+  assert.throws(() => parseShipmentPatch({ claimStatus: 'paid' }), (e: ComplaintError) => e.field === 'claimStatus');
+  assert.throws(() => parseShipmentPatch({ type: null }), (e: ComplaintError) => e.field === 'type');
+  assert.throws(() => parseShipmentPatch({ description: '' }), (e: ComplaintError) => e.field === 'description');
+  assert.throws(() => parseShipmentPatch({ reportId: 'x' }), ComplaintError);
 });
 
 test('sentAt is the pickup scan, not the first event', () => {

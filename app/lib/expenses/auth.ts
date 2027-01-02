@@ -3,6 +3,7 @@ import { authOptions } from '@/app/lib/auth';
 import { hasServiceAccess } from '@/app/lib/service-access';
 import { NextResponse } from 'next/server';
 import { timingSafeEqual } from 'node:crypto';
+import { UploadError } from '@/app/lib/uploaded-files';
 import { ExpenseError } from './domain';
 
 export async function expenseUser(admin = false, readSession: () => Promise<Session | null> = () => getServerSession(authOptions)) {
@@ -19,7 +20,7 @@ export function cronAuthorized(request: Request) {
   return !!secret && received.length === expected.length && timingSafeEqual(received, expected);
 }
 /**
- * Bearer key for the external "maleha" integration on /api/expenses (GET + POST only).
+ * Bearer key for the external "maleha" integration on /api/expenses.
  * 'none' = no bearer header (fall back to the staff session); 'invalid' = wrong
  * key or key not configured; 'valid' = matches EXPENSES_API_KEY.
  */
@@ -33,7 +34,7 @@ export function expenseApiKeyAuth(request: Request): 'none' | 'valid' | 'invalid
   return !!secret && received.length === expected.length && timingSafeEqual(received, expected) ? 'valid' : 'invalid';
 }
 export function errorResponse(error: unknown) {
-  if (error instanceof ExpenseError) return NextResponse.json({ error: error.message }, { status: error.status });
+  if (error instanceof ExpenseError || error instanceof UploadError) return NextResponse.json({ error: error.message }, { status: error.status });
   // Do not return or log provider payloads, credentials, or database connection details.
   console.error('Expense automation failed', error instanceof Error ? error.name : 'UnknownError');
   return NextResponse.json({ error: 'تعذر إتمام العملية. حاول مرة أخرى.' }, { status: 500 });

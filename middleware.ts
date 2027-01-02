@@ -87,26 +87,28 @@ const PUBLIC_PATHS = [
 // expiring HMAC signature. Admin invoice pages remain session-protected.
 const PUBLIC_PATTERNS: RegExp[] = [];
 
-// Expenses integration: GET/POST on exactly /api/expenses, and PATCH on
-// /api/expenses/[id] (status approved/rejected only), with a bearer key skip the
-// session check; the routes verify EXPENSES_API_KEY themselves (wrong key → 401).
-// Edits other than status, and DELETE, still need a staff session.
-const EXPENSE_SUBROUTES = new Set(['ad-connections', 'documents', 'process-subscriptions', 'subscriptions', 'sync-invoices']);
-const isExpenseApiKeyRequest = (req: { method: string; nextUrl: { pathname: string }; headers: Headers }) => {
-  if (!/^bearer(\s|$)/i.test(req.headers.get('authorization') || '')) return false;
+// Expenses integration: with a bearer key, GET/POST on /api/expenses, PATCH on
+// /api/expenses/[id], POST on its attachments and GET on an uploaded file skip the
+// session check; those routes verify EXPENSES_API_KEY themselves (wrong key → 401).
+// DELETE and everything else still need a staff session.
+const EXPENSE_SUBROUTES = new Set(['ad-connections', 'documents', 'files', 'process-subscriptions', 'subscriptions', 'sync-invoices']);
+type KeyRequest = { method: string; nextUrl: { pathname: string }; headers: Headers };
+const hasBearer = (req: KeyRequest) => /^bearer(\s|$)/i.test(req.headers.get('authorization') || '');
+const isExpenseApiKeyRequest = (req: KeyRequest) => {
+  if (!hasBearer(req)) return false;
   const path = req.nextUrl.pathname.replace(/\/$/, '');
   if (path === '/api/expenses') return req.method === 'GET' || req.method === 'POST';
-  const id = /^\/api\/expenses\/([^/]+)$/.exec(path)?.[1];
-  return req.method === 'PATCH' && !!id && !EXPENSE_SUBROUTES.has(id);
+  if (/^\/api\/expenses\/files\/[^/]+$/.test(path)) return req.method === 'GET';
+  const [, id, attachments] = /^\/api\/expenses\/([^/]+)(\/attachments)?$/.exec(path) ?? [];
+  if (!id || EXPENSE_SUBROUTES.has(id)) return false;
+  return req.method === (attachments ? 'POST' : 'PATCH');
 };
 
-// Complaints integration (Maleha): GET/POST on exactly /api/complaints and
-// /api/complaints/shipments with a bearer key skip the session check; the
-// routes verify COMPLAINTS_API_KEY.
-const isComplaintsApiKeyRequest = (req: { method: string; nextUrl: { pathname: string }; headers: Headers }) =>
-  /^bearer(\s|$)/i.test(req.headers.get('authorization') || '') &&
-  ['/api/complaints', '/api/complaints/shipments'].includes(req.nextUrl.pathname.replace(/\/$/, '')) &&
-  (req.method === 'GET' || req.method === 'POST');
+// Complaints integration (Maleha): any bearer request reaches the complaints
+// routes, so a wrong key gets a JSON 401 and never a login redirect. Every route
+// there calls complaintsActor, which checks the key and refuses to fall back to
+// the session when a bearer header is present.
+const isComplaintsApiKeyRequest = (req: KeyRequest) => hasBearer(req) && /^\/api\/complaints(\/|$)/.test(req.nextUrl.pathname);
 
 const isPublicPath = (pathname: string) =>
   PUBLIC_PATHS.some(

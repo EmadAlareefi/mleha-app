@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSession } from 'next-auth/react';
-import { Check, Download, ListChecks, Plus, Printer, RefreshCw } from 'lucide-react';
+import { Archive, Check, Download, ListChecks, Plus, Printer, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { AppPageShell } from '@/components/dashboard/app-page-shell';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import {
   DEFAULT_ALERT_THRESHOLD,
+  customerKeyOf,
   productKeyOf,
   productStats,
   sizeHot,
@@ -23,6 +24,8 @@ import { ProductsTab } from './_components/products-tab';
 import { CustomerSheet, ProductSheet, type ResolutionChange } from './_components/drawers';
 import { ReviewQueue } from './_components/review-queue';
 import { AddComplaint } from './_components/add-complaint';
+import { ArchiveDialog } from './_components/archive-dialog';
+import { EditComplaint } from './_components/edit-complaint';
 import { btnGhost, btnPrimary, muted, Num } from './_components/ui';
 
 type Toast = { msg: string; undo?: () => void } | null;
@@ -59,6 +62,8 @@ export default function ComplaintsPage() {
   const [openProduct, setOpenProduct] = useState<string | null>(null);
   const [queue, setQueue] = useState<ComplaintRecord[] | null>(null);
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<ComplaintRecord | null>(null);
+  const [showArchive, setShowArchive] = useState(false);
   const [toast, setToast] = useState<Toast>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chipsRef = useRef<HTMLDivElement>(null);
@@ -186,16 +191,27 @@ export default function ComplaintsPage() {
     showToast({ msg, undo: undo ? () => { undo(); setToast(null); } : undefined });
   }, [showToast]);
 
-  const remove = useCallback(async (c: ComplaintRecord) => {
-    if (!window.confirm('حذف هذه الشكوى نهائيًا؟')) return;
-    const res = await fetch(`/api/complaints/${c.id}`, { method: 'DELETE' });
+  const archive = useCallback(async (c: ComplaintRecord, archived: boolean): Promise<boolean> => {
+    const res = await fetch(`/api/complaints/${c.id}/archive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ archived }),
+    });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      showToast({ msg: data.error || 'تعذر الحذف' });
-      return;
+      showToast({ msg: data.error || 'تعذر الحفظ' });
+      return false;
     }
-    setComplaints((list) => list.filter((x) => x.id !== c.id));
-    showToast({ msg: 'حُذفت الشكوى' });
+    setComplaints((list) => {
+      const rest = list.filter((x) => x.id !== c.id);
+      return archived ? rest : [data.complaint, ...rest];
+    });
+    showToast(
+      archived
+        ? { msg: 'أُرشفت الشكوى', undo: () => { void archive(c, false); } }
+        : { msg: 'أُعيدت الشكوى إلى القائمة' }
+    );
+    return true;
   }, [showToast]);
 
   // ---------------------------------------------------------------- derived
@@ -296,6 +312,12 @@ export default function ComplaintsPage() {
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
+              {isAdmin && tab !== 'ship' && (
+                <button type="button" className={btnGhost} onClick={() => setShowArchive(true)}>
+                  <Archive className="size-[18px]" />
+                  الأرشيف
+                </button>
+              )}
               {tab !== 'ship' && (
                 <>
                   <button type="button" className={btnGhost} onClick={() => setAdding(true)}>
@@ -412,8 +434,23 @@ export default function ComplaintsPage() {
             setOpenCustomer(null);
             setOpenProduct(key);
           }}
-          onDelete={isAdmin ? remove : undefined}
+          onEdit={isAdmin ? setEditing : undefined}
+          onArchive={isAdmin ? (c) => void archive(c, true) : undefined}
         />
+        {editing && (
+          <EditComplaint
+            key={editing.id}
+            complaint={editing}
+            onClose={() => setEditing(null)}
+            onSaved={(saved) => {
+              setComplaints((list) => list.map((x) => (x.id === saved.id ? saved : x)));
+              // A new order can move the complaint to another customer: follow it.
+              setOpenCustomer((open) => (open ? customerKeyOf(saved) : open));
+              showToast({ msg: 'حُفظ التعديل' });
+            }}
+          />
+        )}
+        {showArchive && <ArchiveDialog onClose={() => setShowArchive(false)} onRestore={(c) => archive(c, false)} />}
         <ProductSheet
           product={productView}
           all={productAll}
@@ -431,9 +468,9 @@ export default function ComplaintsPage() {
         <AddComplaint
           open={adding}
           onClose={() => setAdding(false)}
-          onCreated={(c, alert) => {
+          onCreated={(c, alert, uploadError) => {
             setComplaints((list) => [c, ...list]);
-            showToast({ msg: ALERT_TEXT[alert] ? `حُفظت الشكوى — ${ALERT_TEXT[alert]}` : 'حُفظت الشكوى' });
+            showToast({ msg: uploadError ? `حُفظت الشكوى — ${uploadError}` : ALERT_TEXT[alert] ? `حُفظت الشكوى — ${ALERT_TEXT[alert]}` : 'حُفظت الشكوى' });
           }}
         />
 
